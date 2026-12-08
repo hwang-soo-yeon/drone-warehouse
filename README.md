@@ -245,6 +245,36 @@ action. For options, run `python train.py train --help` or
 `python train.py evaluate --help`. See [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md)
 for experiment settings and results.
 
+# REINFORCE training
+
+`train_reinforce.py` trains a centralized REINFORCE policy with the same
+environment, options, evaluation seeds and run folder layout as `train.py`.
+It needs the same training dependencies:
+
+```sh
+python train_reinforce.py train --output-dir runs/one-drone-reinforce
+tensorboard --logdir runs/one-drone-reinforce/tensorboard
+python train_reinforce.py evaluate runs/one-drone-reinforce --episodes 1 --render
+```
+
+Each run folder also contains `episodes.csv` and `evaluations.csv`, indexed by
+environment steps. `--eval-policy greedy|sample` chooses whether evaluation
+takes the most probable action or samples from the policy; the choice is
+stored in `config.json` and can be overridden with `evaluate --policy`.
+Both training scripts accept the same reward and input options, implemented
+as wrappers in `training_wrappers.py`:
+
+- `--cost-scale` multiplies the action and blocked-move costs (0 leaves only
+  the delivery reward);
+- `--normalize-obs` scales each observation entry to [0, 1] by its own bound;
+- `--shaping-scale` adds potential-based reward shaping toward requested
+  shelves and goal cells. Evaluation reports the reward without shaping as
+  `reward` and with shaping as `shaped_reward`.
+
+See
+[EXPERIMENTS_REINFORCE.md](EXPERIMENTS_REINFORCE.md) for experiment settings
+and results.
+
 # Human Play
 
 We also provide a simple script that allows you to play the environment as a human. This is useful for debugging and understanding the environment dynamics. To play the environment, run the following command:

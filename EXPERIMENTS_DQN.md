@@ -59,6 +59,70 @@ TensorBoard logs are ignored by Git and need separate backup if needed.
   schedule did not produce successful evaluation deliveries. The comparable
   10% schedule also had zero evaluation deliveries at its final checkpoint.
 
+## One-drone normalized observations
+
+- Run: `runs/one-drone-dqn-normalized`; one drone, two active requests,
+  K = 3, N = 500, 200,000 steps, seed 42, cost scale 1, `--normalize-obs`
+  (options described in [EXPERIMENTS_REINFORCE.md](EXPERIMENTS_REINFORCE.md)).
+- Question: Does scaling each observation entry to [0, 1] help DQN deliver?
+- Settings changed from the one-drone baseline: `--normalize-obs`; gamma 0.99
+  now recorded explicitly. Versions: Stable-Baselines3 2.9.2, PyTorch 2.14.1
+  (CPU), Python 3.10.10.
+- Result: No delivery in any of the 400 training episodes. All 20
+  evaluations averaged zero deliveries, reward -5.00, 500 steps, 0% success.
+  A requested shelf was picked up in 11 of 400 training episodes (2.8%).
+  Training took 174 s.
+
+## One-drone normalized observations with shaping
+
+- Run: `runs/one-drone-dqn-normalized-shaping`; as above with
+  `--shaping-scale 1`.
+- Question: Does the potential-based shaping toward requested shelves and
+  goal cells lead DQN, which receives the shaping term at every step, to
+  deliveries?
+- Settings changed from the one-drone baseline: `--normalize-obs
+  --shaping-scale 1`.
+- Result: No delivery in any of the 400 training episodes. All 20
+  evaluations averaged zero deliveries, unshaped reward -5.00, 500 steps, 0%
+  success. Requested pickups in training: 12 of 400 episodes (3.0%), with no
+  upward trend (0-8% per 50 episodes); none in the last five evaluations.
+  Training took 291 s.
+- Observation: At scale 1 one cell closer raises the potential by
+  1/20 = 0.05, the same as the forward cost. Net per-step reward, unloaded,
+  with d-hat the scaled distance: forward toward the target +0.0015 (d-hat
+  0.2) to +0.0095 (d-hat 1); turning or waiting -0.008 to 0. A path that
+  needs turns therefore gains almost nothing over standing still, and the
+  greedy policy stood still.
+- Conclusion: With costs at their default and scale 1, the shaping is too
+  weak relative to the action costs to lead to deliveries; normalization
+  alone does not help either.
+
+## One drone, K = 1, N = 100, normalized, shaping 2 and 5
+
+- Runs: `runs/one-drone-dqn-k1-n100-shaping2`, `runs/one-drone-dqn-k1-n100-shaping5`;
+  one drone, K = 1, N = 100, 200,000 steps (2,000 episodes), seed 42, cost
+  scale 1, `--normalize-obs`, `--shaping-scale 2` or `5`. Exploration and
+  all other DQN settings are the library defaults as before.
+- Question: With the action-count distance (turns included, d_max = 22),
+  one action closer is worth 0.091 (scale 2) or 0.227 (scale 5), more than
+  the forward cost 0.05. Does DQN then learn to deliver?
+- Result (both scales): No delivery in any training episode or evaluation.
+  A final evaluation of the final and best models on 20 episodes (seeds
+  10042-10061) also gave 0 of 20 deliveries, reward -1.00, 100 steps.
+  Requested pickups in training: 26 of 2,000 episodes (1.3%) for both scales,
+  with no upward trend (0.4-3.6% per 250 episodes). Training took 216 s and
+  214 s.
+- Per action (training episodes, undiscounted): mean shaping +0.0048
+  (scale 2) and +0.0118 (scale 5), mean cost 0.054 in the first 10% of
+  episodes (exploration) and 0.014 in the last 10%.
+- Observation: The greedy first action raised the potential in only 2 of 20
+  (scale 2) and 1 of 20 (scale 5) evaluation start states. In the start
+  state of seed 10043 the drone stands on the requested shelf: picking it up
+  pays about +3 to +4 shaping at scale 5 in one step, yet
+  Q(TOGGLE_LOAD) = 0.22 < Q(LEFT) = 0.31. The Q-network has not fitted even
+  this one-step reward; its values are nearly flat (0.1-0.5 across actions).
+- Verdict: failure (no delivery in training or evaluation) for both scales.
+
 ## Template for the next run
 
 ```text

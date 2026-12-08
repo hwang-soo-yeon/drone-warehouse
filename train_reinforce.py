@@ -1,0 +1,371 @@
+"""Train and evaluate a centralized, unmasked REINFORCE policy on the drone warehouse.
+
+The environment, its wrappers, the evaluation episodes and the run folder layout
+are shared with ``train.py`` so that REINFORCE and DQN runs are comparable.
+"""
+
+import argparse
+import csv
+import json
+import platform
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.tensorboard import SummaryWriter
+
+from train import EVAL_KEYS, GAMMA, make_env, non_negative_float, positive_int, run_episode
+from training_wrappers import step_shaping
+
+
+
+class PolicyNetwork(nn.Module):
+    """Two hidden layers of 64 ReLU units and a softmax over the joint actions."""
+
+    def __init__(self, observation_size, action_count, hidden_size=64):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Linear(observation_size, hidden_size), nn.ReLU(),
+            nn.Linear(hidden_size, hidden_size), nn.ReLU(),
+            nn.Linear(hidden_size, action_count),
+        )
+
+    def forward(self, observation):
+        """Return the action logits; the softmax is applied by ``Categorical``."""
+        return self.layers(observation)
+
+    def distribution(self, observation):
+        return torch.distributions.Categorical(logits=self(observation))
+
+
+class PolicyAgent:
+    """Adapt the policy network to the ``predict`` interface used by ``run_episode``.
+
+    ``mode`` is ``"greedy"`` (most probable action) or ``"sample"`` (draw from the
+    policy with a generator reseeded for every evaluation episode). The
+    ``deterministic`` argument passed by ``run_episode`` is ignored: the mode is
+    fixed in the run configuration.
+    """
+
+    def __init__(self, policy, mode):
+        if mode not in ("greedy", "sample"):
+            raise ValueError(f"unknown evaluation policy {mode!r}")
+        self.policy = policy
+        self.mode = mode
+        self.generator = torch.Generator()
+
+    def reseed(self, seed):
+        self.generator.manual_seed(seed)
+
+    @torch.no_grad()
+    def predict(self, observation, deterministic=True):
+        probabilities = self.policy.distribution(torch.as_tensor(observation)).probs
+        if self.mode == "greedy":
+            return int(torch.argmax(probabilities)), None
+        return int(torch.multinomial(probabilities, 1, generator=self.generator)), None
+
+
+def discounted_returns(rewards, gamma):
+    """G_t = sum_{k >= t} gamma^(k - t) r_k for one finished episode."""
+    returns = np.zeros(len(rewards), dtype=np.float64)
+    running = 0.0
+    for t in reversed(range(len(rewards))):
+        running = rewards[t] + gamma * running
+        returns[t] = running
+    return returns
+
+
+class TimeStepBaseline:
+    """Per-time-step exponential moving average of past returns.
+
+    ``values(T)`` returns b_0..b_{T-1} built only from earlier episodes (0 for a
+    time step never reached before). ``update`` is called after the policy
+    update; the first return seen at a time step initializes its average.
+    """
+
+    def __init__(self, max_steps, rate):
+        self.rate = rate
+        self.mean = np.zeros(max_steps, dtype=np.float64)
+        self.seen = np.zeros(max_steps, dtype=bool)
+
+    def values(self, length):
+        return self.mean[:length].copy()
+
+    def update(self, returns):
+        length = len(returns)
+        seen = self.seen[:length]
+        mean = self.mean[:length]
+        mean[~seen] = returns[~seen]
+        mean[seen] += self.rate * (returns[seen] - mean[seen])
+        seen[:] = True
+
+
+def reinforce_loss(policy, observations, actions, returns, baseline, gamma):
+    """-sum_t gamma^t (G_t - b_t) log pi(a_t | s_t); G_t and b_t are constants."""
+    log_probabilities = policy.distribution(observations).log_prob(actions)
+    discounts = torch.as_tensor(gamma ** np.arange(len(returns)), dtype=torch.float32)
+    advantages = torch.as_tensor(returns - baseline, dtype=torch.float32)
+    return -(discounts * advantages * log_probabilities).sum()
+
+
+def initial_potential(env):
+    """Summed shaping potential of the state just after reset (0 without shaping)."""
+    try:
+        return float(sum(env.get_wrapper_attr("potentials")))
+    except AttributeError:
+        return 0.0
+
+
+def evaluate_policy(agent, env, seed, episodes):
+    results = []
+    for i in range(episodes):
+        agent.reseed(seed + i)
+        results.append(run_episode(agent, env, seed + i))
+    return {key: float(np.mean([r[key] for r in results])) for key in EVAL_KEYS}
+
+
+def save_policy(policy, path, config):
+    torch.save({"state_dict": policy.state_dict(),
+                "observation_size": policy.layers[0].in_features,
+                "action_count": policy.layers[-1].out_features,
+                "hidden_size": config["hidden_size"]}, path)
+
+
+def load_policy(path):
+    checkpoint = torch.load(path, map_location="cpu")
+    policy = PolicyNetwork(checkpoint["observation_size"], checkpoint["action_count"],
+                           checkpoint["hidden_size"])
+    policy.load_state_dict(checkpoint["state_dict"])
+    policy.eval()
+    return policy
+
+
+def probability(value):
+    number = float(value)
+    if not 0 < number <= 1:
+        raise argparse.ArgumentTypeError("must be greater than 0 and at most 1")
+    return number
+
+
+def positive_float(value):
+    number = float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    train = sub.add_parser("train", help="train a new REINFORCE policy")
+    train.add_argument("--total-timesteps", type=positive_int, default=200_000,
+                       help="environment steps (default: 200000)")
+    train.add_argument("--learning-rate", type=positive_float, default=1e-3,
+                       help="Adam learning rate (default: 0.001)")
+    train.add_argument("--baseline-rate", type=probability, default=0.05,
+                       help="moving-average rate of the time-step baseline (default: 0.05)")
+    train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
+                       help="evaluate with the most probable action or a sampled one "
+                            "(default: greedy)")
+    train.add_argument("--drones", type=int, choices=(1, 2, 3), default=1,
+                       help="number of drones (default: 1)")
+    train.add_argument("--cost-scale", type=non_negative_float, default=1.0,
+                       help="multiplier for action and blocked-move costs; "
+                            "0 leaves only delivery rewards (default: 1)")
+    train.add_argument("--normalize-obs", action="store_true",
+                       help="scale every observation entry to [0, 1] by its own bound")
+    train.add_argument("--shaping-scale", type=non_negative_float, default=0.0,
+                       help="potential-based shaping toward requested shelves and goals; "
+                            "0 disables it (default: 0)")
+    train.add_argument("--target-deliveries", type=positive_int, default=3, help="K")
+    train.add_argument("--max-steps", type=positive_int, default=500, help="N")
+    train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--eval-freq", type=positive_int, default=10_000)
+    train.add_argument("--eval-episodes", type=positive_int, default=5)
+    train.add_argument("--output-dir", type=Path, default=None)
+    evaluate = sub.add_parser("evaluate", help="run a saved policy")
+    evaluate.add_argument("run_dir", type=Path, help="directory created by the train command")
+    evaluate.add_argument("--model", choices=("best", "final"), default="final")
+    evaluate.add_argument("--episodes", type=positive_int, default=5)
+    evaluate.add_argument("--seed", type=int, default=100_000)
+    evaluate.add_argument("--policy", choices=("greedy", "sample"), default=None,
+                          help="override the evaluation policy stored in config.json")
+    evaluate.add_argument("--render", action="store_true", help="open the warehouse viewer")
+    evaluate.add_argument("--delay", type=float, default=0.1, help="seconds between rendered steps")
+    evaluate.add_argument("--trace", action="store_true", help="print every action instead of every 25 steps")
+    return parser.parse_args()
+
+
+def train(args):
+    output_dir = args.output_dir or Path("runs") / datetime.now().strftime("reinforce-%Y%m%d-%H%M%S")
+    output_dir.mkdir(parents=True, exist_ok=False)
+    config = {
+        "env_id": f"rware-tiny-{args.drones}ag-v2",
+        "request_queue_size": 2,
+        "target_deliveries": args.target_deliveries,
+        "max_steps": args.max_steps,
+        "seed": args.seed,
+        "total_timesteps": args.total_timesteps,
+        "gamma": GAMMA,
+        "learning_rate": args.learning_rate,
+        "optimizer": "Adam",
+        "hidden_size": 64,
+        "policy_network": "MLP, two hidden layers of 64 ReLU units, softmax over joint actions",
+        "loss": "-sum_t gamma^t (G_t - b_t) log pi(a_t|s_t), one update per finished episode",
+        "baseline": "per-time-step exponential moving average of past returns, constant in the loss",
+        "baseline_rate": args.baseline_rate,
+        "eval_freq": args.eval_freq,
+        "eval_episodes": args.eval_episodes,
+        "eval_seed": args.seed + 10_000,
+        "eval_policy": args.eval_policy,
+        "reward_type": "INDIVIDUAL (summed for the team)",
+        "cost_scale": args.cost_scale,
+        "normalize_obs": args.normalize_obs,
+        "shaping_scale": args.shaping_scale,
+        "action_masking": False,
+        "algorithm": "REINFORCE with time-step baseline (PyTorch)",
+        "torch_version": torch.__version__,
+        "python_version": platform.python_version(),
+    }
+    (output_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    env = make_env(config)
+    eval_env = make_env(config)
+    policy = PolicyNetwork(env.observation_space.shape[0], int(env.action_space.n),
+                           config["hidden_size"])
+    optimizer = torch.optim.Adam(policy.parameters(), lr=args.learning_rate)
+    baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
+    agent = PolicyAgent(policy, args.eval_policy)
+    writer = SummaryWriter(str(output_dir / "tensorboard"))
+    episode_file = open(output_dir / "episodes.csv", "w", newline="", encoding="utf-8")
+    eval_file = open(output_dir / "evaluations.csv", "w", newline="", encoding="utf-8")
+    episode_log = csv.writer(episode_file)
+    # shaping_* columns: G^F_t is the discounted return of the shaping rewards alone and
+    # G^E_t = G_t - G^F_t; shaping_end_term = gamma^T Phi(s_T) = G^F_0 + Phi(s_0).
+    episode_log.writerow(("timesteps", "episode", "return", "unshaped_return", "length",
+                          "requested_pickup", "shaping_G0", "env_G0", "mean_abs_shaping_G",
+                          "mean_abs_env_G", "shaping_end_term", "deliveries",
+                          "blocked_moves", "success", "loss", "entropy", "seconds"))
+    eval_log = csv.writer(eval_file)
+    eval_log.writerow(("timesteps", "episodes", *EVAL_KEYS, "seconds"))
+    best_reward = -float("inf")
+    start = time.perf_counter()
+    print(f"Saving run to {output_dir}")
+
+    def evaluate_now(timesteps, episodes_done):
+        nonlocal best_reward
+        policy.eval()
+        result = evaluate_policy(agent, eval_env, config["eval_seed"], args.eval_episodes)
+        policy.train()
+        seconds = time.perf_counter() - start
+        for key, value in result.items():
+            writer.add_scalar(f"evaluation/{key}", value, timesteps)
+        writer.add_scalar("time/training_seconds", seconds, timesteps)
+        eval_log.writerow((timesteps, episodes_done, *(result[k] for k in EVAL_KEYS),
+                           round(seconds, 1)))
+        eval_file.flush()
+        print(f"Evaluation at {timesteps} steps: reward={result['reward']:.2f}, "
+              f"deliveries={result['deliveries']:.2f}, "
+              f"blocked={result['blocked_moves']:.1f}, length={result['length']:.0f}, "
+              f"success={result['success']:.0%}, time={seconds:.0f}s", flush=True)
+        if result["reward"] > best_reward:
+            best_reward = result["reward"]
+            save_policy(policy, output_dir / "best_model.pt", config)
+
+    try:
+        timesteps = 0
+        episodes = 0
+        observation, _ = env.reset(seed=args.seed)
+        while timesteps < args.total_timesteps:
+            observations, actions, rewards, shaping = [], [], [], []
+            start_potential = initial_potential(env)
+            while True:
+                with torch.no_grad():
+                    action = int(policy.distribution(torch.as_tensor(observation)).sample())
+                observations.append(observation)
+                actions.append(action)
+                observation, reward, terminated, truncated, info = env.step(action)
+                rewards.append(reward)
+                shaping.append(step_shaping(info))
+                timesteps += 1
+                if timesteps % args.eval_freq == 0:
+                    evaluate_now(timesteps, episodes)
+                if terminated or truncated or timesteps >= args.total_timesteps:
+                    break
+            if not (terminated or truncated):
+                break  # the step budget ended mid-episode; no return to learn from
+
+            returns = discounted_returns(rewards, config["gamma"])
+            observation_batch = torch.as_tensor(np.asarray(observations))
+            action_batch = torch.as_tensor(actions)
+            loss = reinforce_loss(policy, observation_batch, action_batch, returns,
+                                  baseline.values(len(returns)), config["gamma"])
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            baseline.update(returns)
+            with torch.no_grad():
+                entropy = float(policy.distribution(observation_batch).entropy().mean())
+
+            episodes += 1
+            episode_return = float(sum(rewards))
+            shaping_returns = discounted_returns(shaping, config["gamma"])
+            env_returns = returns - shaping_returns
+            writer.add_scalar("rollout/episode_return", episode_return, timesteps)
+            writer.add_scalar("rollout/unshaped_return", info["episode_unshaped_reward"],
+                              timesteps)
+            writer.add_scalar("rollout/episode_length", len(rewards), timesteps)
+            writer.add_scalar("warehouse/deliveries", info["deliveries"], timesteps)
+            writer.add_scalar("warehouse/blocked_moves", info["episode_blocked_moves"], timesteps)
+            writer.add_scalar("warehouse/success", float(info["success"]), timesteps)
+            writer.add_scalar("train/loss", loss.item(), timesteps)
+            writer.add_scalar("train/entropy", entropy, timesteps)
+            episode_log.writerow((timesteps, episodes, round(episode_return, 4),
+                                  round(info["episode_unshaped_reward"], 4), len(rewards),
+                                  int(info["episode_requested_pickup"]),
+                                  round(shaping_returns[0], 4), round(env_returns[0], 4),
+                                  round(float(np.abs(shaping_returns).mean()), 4),
+                                  round(float(np.abs(env_returns).mean()), 4),
+                                  round(shaping_returns[0] + start_potential, 6),
+                                  info["deliveries"], info["episode_blocked_moves"],
+                                  int(info["success"]), round(loss.item(), 4),
+                                  round(entropy, 4), round(time.perf_counter() - start, 1)))
+            observation, _ = env.reset()
+
+        save_policy(policy, output_dir / "final_model.pt", config)
+        print(f"Saved final model to {output_dir / 'final_model.pt'} "
+              f"after {episodes} episodes and {time.perf_counter() - start:.0f}s")
+    finally:
+        writer.close()
+        episode_file.close()
+        eval_file.close()
+        env.close()
+        eval_env.close()
+
+
+def evaluate(args):
+    if args.delay < 0:
+        raise ValueError("--delay must be non-negative")
+    config = json.loads((args.run_dir / "config.json").read_text(encoding="utf-8"))
+    mode = args.policy or config["eval_policy"]
+    agent = PolicyAgent(load_policy(args.run_dir / f"{args.model}_model.pt"), mode)
+    env = make_env(config, render_mode="human" if args.render else None)
+    try:
+        for i in range(args.episodes):
+            print(f"Starting episode {i + 1} (seed {args.seed + i}, {mode} policy)", flush=True)
+            agent.reseed(args.seed + i)
+            result = run_episode(agent, env, args.seed + i, args.render, args.delay,
+                                 log_every=1 if args.trace else 25)
+            print(f"Episode {i + 1} (seed {args.seed + i}): {result}", flush=True)
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    train(args) if args.command == "train" else evaluate(args)
