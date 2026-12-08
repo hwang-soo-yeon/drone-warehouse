@@ -274,7 +274,37 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   every return larger, and the time-step baseline does not remove this
   state-dependent part.
 - Verdict: failure (no delivery in training or evaluation) for both scales.
-- Next question: to be decided.
+- Next question: Does a state-value baseline remove the state-dependent
+  variance?
+
+## One drone, K = 1, N = 100, shaping 2, state-value baseline
+
+- Run: `runs/one-drone-reinforce-k1-n100-shaping2-value`; as the shaping 2
+  run above (K = 1, N = 100, `--normalize-obs`, `--shaping-scale 2`, cost
+  scale 1, 200,000 steps, seed 42, greedy evaluation) with
+  `--baseline value`: b(s_t) from an MLP (two hidden layers of 64 ReLU
+  units) fitted to G_t by mean squared error, one Adam step per episode with
+  the policy's learning rate, held constant in the policy loss (Sutton &
+  Barto 2018, section 13.4). The moving-average baseline remains the default
+  (`--baseline moving-average`). This was the last tuning step of the
+  one-drone stage.
+- Idea: A state-dependent baseline can absorb the -Phi(s_t) part of the
+  shaped returns that the time-step baseline leaves in.
+- Result: No delivery in any of the 2,000 training episodes or in any
+  evaluation; the final evaluation of the final and best models on 20
+  episodes (seeds 10042-10061) gave 0 of 20 deliveries, reward -1.00, 100
+  steps. Requested pickups in training: 9 of 2,000 episodes (0.4%; 2.4% in
+  the first 250 episodes, then 0-0.8%). Training took 152 s.
+- Shaping share of the return: mean |G^F_t| 0.35 then about 0.21, against
+  mean |G^E_t| 0.98 then 0.37; end term gamma^T Phi(s_T) -0.34 then about
+  -0.21. Per action: mean shaping +0.0044 to +0.0053, mean cost 0.030 (first
+  10% of episodes) and 0.010 (last 10%).
+- Observation: The policy became deterministic faster than with the
+  moving-average baseline (entropy 0.02 after 50,000 steps, against 0.41) and
+  stands still. Without a delivery in the data, the value network only
+  learns the returns of not delivering, so the baseline cannot reward the
+  rare approach toward a shelf.
+- Verdict: failure (no delivery in training or evaluation).
 
 ## Template for the next run
 

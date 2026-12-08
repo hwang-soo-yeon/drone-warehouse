@@ -41,6 +41,47 @@ class PolicyNetwork(nn.Module):
         return torch.distributions.Categorical(logits=self(observation))
 
 
+class ValueNetwork(nn.Module):
+    """State-value baseline b(s): two hidden layers of 64 ReLU units, one output."""
+
+    def __init__(self, observation_size, hidden_size=64):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Linear(observation_size, hidden_size), nn.ReLU(),
+            nn.Linear(hidden_size, hidden_size), nn.ReLU(),
+            nn.Linear(hidden_size, 1),
+        )
+
+    def forward(self, observation):
+        return self.layers(observation).squeeze(-1)
+
+
+class ValueBaseline:
+    """b(s_t) from a value network fitted to the returns G_t by mean squared error.
+
+    ``values`` returns b(s_t) for the episode's states without gradients, so the
+    policy loss treats it as a constant; ``update`` takes one Adam step on
+    mean_t (b(s_t) - G_t)^2 after the policy update and returns that loss
+    (Sutton & Barto 2018, section 13.4).
+    """
+
+    def __init__(self, observation_size, hidden_size, learning_rate):
+        self.network = ValueNetwork(observation_size, hidden_size)
+        self.optimizer = torch.optim.Adam(self.network.parameters(), lr=learning_rate)
+
+    @torch.no_grad()
+    def values(self, observations):
+        return self.network(observations).double().numpy()
+
+    def update(self, observations, returns):
+        target = torch.as_tensor(returns, dtype=torch.float32)
+        loss = ((self.network(observations) - target) ** 2).mean()
+        self.optimizer.zero_grad()
+        loss.backward()
+        self.optimizer.step()
+        return loss.item()
+
+
 class PolicyAgent:
     """Adapt the policy network to the ``predict`` interface used by ``run_episode``.
 
@@ -127,8 +168,10 @@ def evaluate_policy(agent, env, seed, episodes):
     return {key: float(np.mean([r[key] for r in results])) for key in EVAL_KEYS}
 
 
-def save_policy(policy, path, config):
-    torch.save({"state_dict": policy.state_dict(),
+def save_policy(policy, path, config, value_baseline=None):
+    extra = {} if value_baseline is None else {
+        "value_state_dict": value_baseline.network.state_dict()}
+    torch.save({**extra, "state_dict": policy.state_dict(),
                 "observation_size": policy.layers[0].in_features,
                 "action_count": policy.layers[-1].out_features,
                 "hidden_size": config["hidden_size"]}, path)
@@ -165,6 +208,10 @@ def parse_args():
                        help="environment steps (default: 200000)")
     train.add_argument("--learning-rate", type=positive_float, default=1e-3,
                        help="Adam learning rate (default: 0.001)")
+    train.add_argument("--baseline", choices=("moving-average", "value"),
+                       default="moving-average",
+                       help="moving-average: per-time-step average of past returns; "
+                            "value: state-value network b(s_t) (default: moving-average)")
     train.add_argument("--baseline-rate", type=probability, default=0.05,
                        help="moving-average rate of the time-step baseline (default: 0.05)")
     train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
@@ -215,8 +262,13 @@ def train(args):
         "hidden_size": 64,
         "policy_network": "MLP, two hidden layers of 64 ReLU units, softmax over joint actions",
         "loss": "-sum_t gamma^t (G_t - b_t) log pi(a_t|s_t), one update per finished episode",
-        "baseline": "per-time-step exponential moving average of past returns, constant in the loss",
-        "baseline_rate": args.baseline_rate,
+        "baseline": args.baseline,
+        "baseline_description": (
+            "per-time-step exponential moving average of past returns, constant in the loss"
+            if args.baseline == "moving-average" else
+            "state-value network b(s_t), MLP 64-64 ReLU, fitted to G_t by MSE with Adam "
+            "(same learning rate, one step per episode), constant in the policy loss"),
+        "baseline_rate": args.baseline_rate if args.baseline == "moving-average" else None,
         "eval_freq": args.eval_freq,
         "eval_episodes": args.eval_episodes,
         "eval_seed": args.seed + 10_000,
@@ -226,7 +278,9 @@ def train(args):
         "normalize_obs": args.normalize_obs,
         "shaping_scale": args.shaping_scale,
         "action_masking": False,
-        "algorithm": "REINFORCE with time-step baseline (PyTorch)",
+        "algorithm": ("REINFORCE with time-step baseline (PyTorch)"
+                      if args.baseline == "moving-average"
+                      else "REINFORCE with state-value baseline (PyTorch)"),
         "torch_version": torch.__version__,
         "python_version": platform.python_version(),
     }
@@ -239,7 +293,12 @@ def train(args):
     policy = PolicyNetwork(env.observation_space.shape[0], int(env.action_space.n),
                            config["hidden_size"])
     optimizer = torch.optim.Adam(policy.parameters(), lr=args.learning_rate)
-    baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
+    if args.baseline == "value":
+        value_baseline = ValueBaseline(env.observation_space.shape[0], config["hidden_size"],
+                                       args.learning_rate)
+    else:
+        value_baseline = None
+        baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
     agent = PolicyAgent(policy, args.eval_policy)
     writer = SummaryWriter(str(output_dir / "tensorboard"))
     episode_file = open(output_dir / "episodes.csv", "w", newline="", encoding="utf-8")
@@ -250,7 +309,8 @@ def train(args):
     episode_log.writerow(("timesteps", "episode", "return", "unshaped_return", "length",
                           "requested_pickup", "shaping_G0", "env_G0", "mean_abs_shaping_G",
                           "mean_abs_env_G", "shaping_end_term", "deliveries",
-                          "blocked_moves", "success", "loss", "entropy", "seconds"))
+                          "blocked_moves", "success", "loss", "value_loss", "entropy",
+                          "seconds"))
     eval_log = csv.writer(eval_file)
     eval_log.writerow(("timesteps", "episodes", *EVAL_KEYS, "seconds"))
     best_reward = -float("inf")
@@ -275,7 +335,7 @@ def train(args):
               f"success={result['success']:.0%}, time={seconds:.0f}s", flush=True)
         if result["reward"] > best_reward:
             best_reward = result["reward"]
-            save_policy(policy, output_dir / "best_model.pt", config)
+            save_policy(policy, output_dir / "best_model.pt", config, value_baseline)
 
     try:
         timesteps = 0
@@ -303,12 +363,21 @@ def train(args):
             returns = discounted_returns(rewards, config["gamma"])
             observation_batch = torch.as_tensor(np.asarray(observations))
             action_batch = torch.as_tensor(actions)
+            if value_baseline is None:
+                baseline_values = baseline.values(len(returns))
+            else:
+                baseline_values = value_baseline.values(observation_batch)
             loss = reinforce_loss(policy, observation_batch, action_batch, returns,
-                                  baseline.values(len(returns)), config["gamma"])
+                                  baseline_values, config["gamma"])
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            baseline.update(returns)
+            if value_baseline is None:
+                baseline.update(returns)
+                value_loss = float("nan")
+            else:
+                value_loss = value_baseline.update(observation_batch, returns)
+                writer.add_scalar("train/value_loss", value_loss, timesteps)
             with torch.no_grad():
                 entropy = float(policy.distribution(observation_batch).entropy().mean())
 
@@ -334,10 +403,11 @@ def train(args):
                                   round(shaping_returns[0] + start_potential, 6),
                                   info["deliveries"], info["episode_blocked_moves"],
                                   int(info["success"]), round(loss.item(), 4),
-                                  round(entropy, 4), round(time.perf_counter() - start, 1)))
+                                  round(value_loss, 4), round(entropy, 4),
+                                  round(time.perf_counter() - start, 1)))
             observation, _ = env.reset()
 
-        save_policy(policy, output_dir / "final_model.pt", config)
+        save_policy(policy, output_dir / "final_model.pt", config, value_baseline)
         print(f"Saved final model to {output_dir / 'final_model.pt'} "
               f"after {episodes} episodes and {time.perf_counter() - start:.0f}s")
     finally:

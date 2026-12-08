@@ -271,6 +271,11 @@ as wrappers in `training_wrappers.py`:
   shelves and goal cells. Evaluation reports the reward without shaping as
   `reward` and with shaping as `shaped_reward`.
 
+`train.py` also accepts `--target-update-interval` and `--train-freq`
+(library defaults 10000 and 4). `train_reinforce.py` accepts
+`--baseline moving-average|value`: a per-time-step moving average of past
+returns (default) or a state-value network fitted to the returns.
+
 See
 [EXPERIMENTS_REINFORCE.md](EXPERIMENTS_REINFORCE.md) for experiment settings
 and results.

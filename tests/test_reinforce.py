@@ -15,7 +15,7 @@ pytest.importorskip("tensorboard")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from train_reinforce import (  # noqa: E402
-    PolicyNetwork, TimeStepBaseline, discounted_returns, reinforce_loss,
+    PolicyNetwork, TimeStepBaseline, ValueBaseline, discounted_returns, reinforce_loss,
 )
 
 
@@ -84,3 +84,39 @@ def test_training_and_saved_policy_evaluation(tmp_path):
     assert "Episode 1 (seed 100000)" in result.stdout
     assert "Episode 2 (seed 100001)" in result.stdout
     assert "step=1 actions=(" in result.stdout
+
+
+def test_value_baseline_fits_returns_and_is_constant_in_the_policy_loss():
+    torch.manual_seed(0)
+    baseline = ValueBaseline(observation_size=3, hidden_size=64, learning_rate=1e-2)
+    observations = torch.randn(8, 3)
+    returns = np.linspace(-1, 1, 8)
+    first = baseline.update(observations, returns)
+    for _ in range(300):
+        last = baseline.update(observations, returns)
+    assert last < first / 10
+    values = baseline.values(observations)
+    assert isinstance(values, np.ndarray) and values.shape == (8,)
+    baseline.optimizer.zero_grad(set_to_none=True)  # clear the gradients of the fit
+    policy = PolicyNetwork(observation_size=3, action_count=4)
+    loss = reinforce_loss(policy, observations, torch.zeros(8, dtype=torch.long), returns,
+                          values, 0.99)
+    loss.backward()
+    assert all(p.grad is None for p in baseline.network.parameters())
+
+
+def test_value_baseline_option(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "train_reinforce.py"
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(script), "train", "--output-dir", str(run_dir),
+         "--total-timesteps", "80", "--max-steps", "4", "--eval-freq", "40",
+         "--eval-episodes", "1", "--baseline", "value"],
+        check=True, capture_output=True, text=True,
+    )
+    settings = json.loads((run_dir / "config.json").read_text())
+    assert settings["baseline"] == "value" and settings["baseline_rate"] is None
+    assert "value_state_dict" in torch.load(run_dir / "final_model.pt")
+    with open(run_dir / "episodes.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert all(row["value_loss"] not in ("", "nan") for row in rows)

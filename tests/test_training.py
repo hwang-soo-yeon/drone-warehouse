@@ -17,7 +17,8 @@ def test_training_and_saved_policy_evaluation(tmp_path):
     subprocess.run(
         [sys.executable, str(script), "train", "--output-dir", str(run_dir),
          "--total-timesteps", "120", "--max-steps", "4", "--eval-freq", "60",
-         "--eval-episodes", "2", "--exploration-fraction", "0.5"],
+         "--eval-episodes", "2", "--exploration-fraction", "0.5",
+         "--target-update-interval", "50", "--train-freq", "2"],
         check=True, capture_output=True, text=True,
     )
     settings = json.loads((run_dir / "config.json").read_text())
@@ -41,6 +42,9 @@ def test_training_and_saved_policy_evaluation(tmp_path):
     from stable_baselines3 import DQN
     model = DQN.load(run_dir / "final_model.zip")
     assert model.exploration_fraction == 0.5
+    assert settings["target_update_interval"] == 50 and settings["train_freq"] == 2
+    assert model.target_update_interval == 50
+    assert model.train_freq.frequency == 2
     assert model.exploration_schedule(0.75) == pytest.approx(0.525)
     assert list((run_dir / "tensorboard").rglob("events.out.tfevents.*"))
     result = subprocess.run(

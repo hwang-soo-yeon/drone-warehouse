@@ -119,9 +119,42 @@ TensorBoard logs are ignored by Git and need separate backup if needed.
   (scale 2) and 1 of 20 (scale 5) evaluation start states. In the start
   state of seed 10043 the drone stands on the requested shelf: picking it up
   pays about +3 to +4 shaping at scale 5 in one step, yet
-  Q(TOGGLE_LOAD) = 0.22 < Q(LEFT) = 0.31. The Q-network has not fitted even
-  this one-step reward; its values are nearly flat (0.1-0.5 across actions).
+  Q(TOGGLE_LOAD) = 0.22 < Q(LEFT) = 0.31; the values are nearly flat
+  (0.1-0.5 across actions). Correction (see the next run): this is not a
+  failure to fit the one-step reward. With potential-based shaping the
+  shaped Q(s, a) equals the unshaped Q(s, a) - Phi(s), so the gap between
+  actions in a state is unchanged; the immediate shaping for a pickup is
+  offset by the lower potential-adjusted value of the next state unless a
+  delivery follows.
 - Verdict: failure (no delivery in training or evaluation) for both scales.
+
+## One drone, K = 1, N = 100, shaping 2, faster DQN updates
+
+- Run: `runs/one-drone-dqn-k1-n100-shaping2-fast-updates`; as the shaping 2
+  run above (K = 1, N = 100, `--normalize-obs`, `--shaping-scale 2`, cost
+  scale 1, 200,000 steps, seed 42), with `--target-update-interval 1000`
+  (library default 10,000) and `--train-freq 1` (default 4). Learning rate
+  and exploration unchanged. This was the last tuning step of the one-drone
+  stage.
+- Question: Do more frequent gradient and target-network updates let DQN
+  learn from the shaping?
+- Result: No delivery in any of the 2,000 training episodes or in any
+  evaluation; the final evaluation of the final and best models on 20
+  episodes (seeds 10042-10061) gave 0 of 20 deliveries, reward -1.00, 100
+  steps. Requested pickups in training: 42 of 2,000 episodes (2.1%; 1.2-2.8%
+  per 250 episodes, no trend). Training took 420 s (216 s with the default
+  updates).
+- Per action (training episodes): mean shaping +0.0046 to +0.0047, mean cost
+  0.055 (first 10% of episodes) and 0.014 (last 10%).
+- TOGGLE_LOAD check: in the natural start state of seed 10043 (on a
+  requested shelf) the greedy action is NOOP (Q 0.25) and Q(TOGGLE_LOAD) =
+  0.24, not the highest. With the drone placed on a requested shelf in each
+  of the 20 evaluation seeds and 4 directions, TOGGLE_LOAD had the highest Q
+  in 13 of 80 states, mean Q(TOGGLE_LOAD) - best other -0.005 (default
+  updates: 7 of 80, -0.026). By the shaping property above, these values are
+  consistent with a policy that never delivers: a pickup is worth more only
+  once deliveries after it are in the replay data, and none were.
+- Verdict: failure (no delivery in training or evaluation).
 
 ## Template for the next run
 

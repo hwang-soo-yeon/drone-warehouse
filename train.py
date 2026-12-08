@@ -220,6 +220,12 @@ def parse_args():
     train.add_argument("--total-timesteps", type=positive_int, default=200_000)
     train.add_argument("--exploration-fraction", type=exploration_fraction, default=0.1,
                        help="fraction of training over which exploration decreases (default: 0.1)")
+    train.add_argument("--target-update-interval", type=positive_int, default=10_000,
+                       help="environment steps between target-network updates "
+                            "(default: 10000, the library default)")
+    train.add_argument("--train-freq", type=positive_int, default=4,
+                       help="environment steps between gradient updates "
+                            "(default: 4, the library default)")
     train.add_argument("--drones", type=int, choices=(1, 2, 3), default=1,
                        help="number of drones (default: 1)")
     train.add_argument("--cost-scale", type=non_negative_float, default=1.0,
@@ -261,6 +267,8 @@ def train(args):
         "exploration_fraction": args.exploration_fraction,
         "exploration_initial_eps": 1.0,
         "exploration_final_eps": 0.05,
+        "target_update_interval": args.target_update_interval,
+        "train_freq": args.train_freq,
         "eval_freq": args.eval_freq,
         "eval_episodes": args.eval_episodes,
         "eval_seed": args.seed + 10_000,
@@ -282,7 +290,9 @@ def train(args):
                     tensorboard_log=str(output_dir / "tensorboard"),
                     exploration_fraction=config["exploration_fraction"],
                     exploration_initial_eps=config["exploration_initial_eps"],
-                    exploration_final_eps=config["exploration_final_eps"])
+                    exploration_final_eps=config["exploration_final_eps"],
+                    target_update_interval=config["target_update_interval"],
+                    train_freq=config["train_freq"])
         callback = TrainingMetrics(eval_env, args.eval_freq, args.eval_episodes,
                                    config["eval_seed"], output_dir)
         print(f"Saving run to {output_dir}")
