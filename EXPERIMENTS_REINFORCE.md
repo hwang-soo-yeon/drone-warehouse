@@ -389,22 +389,24 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   rates are comparable, not individual episodes.
 - Budget: about 200,000 steps per setting, as before; K = 1, N = 100 also
   with 20,000 episodes, because counts of 1-3 cannot separate the two.
-  Intervals are 95% Wilson intervals.
+  Intervals are 95% Wilson intervals of the share of episodes with at least
+  one delivery; total deliveries count every delivery (they differ only when
+  an episode has more than one, which happened once: two drones, mask on).
 
-| Setting | Episodes | Mask | Episodes with a delivery | Rate (95% CI) | Requested pickup | Blocked moves per episode | Invalid actions drawn | Mean reward |
-|---|---|---|---|---|---|---|---|---|
-| 1 drone, K = 1, N = 100 | 2,000 | off | 1 | 0.05% (0.01-0.28) | 4.1% | 19.9 | 32.6% | -9.53 |
-| 1 drone, K = 1, N = 100 | 2,000 | on | 3 | 0.15% (0.05-0.44) | 5.0% | 0.0 | 0% | -4.09 |
-| 1 drone, K = 1, N = 100 | 20,000 | off | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | 32.6% | -9.52 |
-| 1 drone, K = 1, N = 100 | 20,000 | on | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | 0% | -4.07 |
-| 1 drone, K = 1, N = 200 | 1,000 | off | 3 | 0.30% (0.10-0.88) | 6.7% | 39.7 | 33.0% | -19.03 |
-| 1 drone, K = 1, N = 200 | 1,000 | on | 5 | 0.50% (0.21-1.17) | 8.4% | 0.0 | 0% | -8.20 |
-| 1 drone, K = 1, N = 500 | 400 | off | 4 | 1.00% (0.39-2.54) | 9.8% | 99.0 | 33.5% | -47.41 |
-| 1 drone, K = 1, N = 500 | 400 | on | 5 | 1.25% (0.54-2.89) | 11.5% | 0.0 | 0% | -20.59 |
-| 1 drone, K = 3, N = 500 | 400 | off | 6 | 1.50% (0.69-3.23) | 11.8% | 100.3 | 33.6% | -47.77 |
-| 1 drone, K = 3, N = 500 | 400 | on | 6 | 1.50% (0.69-3.23) | 10.2% | 0.0 | 0% | -20.61 |
-| 2 drones, K = 3, N = 500 | 400 | off | 12 | 3.00% (1.72-5.17) | 17.5% | 199.6 | 55.5% | -95.41 |
-| 2 drones, K = 3, N = 500 | 400 | on | 13 (14 deliveries) | 3.25% (1.91-5.48) | 22.0% | 1.8 | 0% | -41.76 |
+| Setting | Episodes | Mask | Episodes with ≥ 1 delivery | Total deliveries | Rate of episodes with ≥ 1 delivery (95% CI) | Requested pickup | Blocked moves per episode | Invalid actions drawn | Mean reward |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 2,000 | off | 1 | 1 | 0.05% (0.01-0.28) | 4.1% | 19.9 | 32.6% | -9.53 |
+| 1 drone, K = 1, N = 100 | 2,000 | on | 3 | 3 | 0.15% (0.05-0.44) | 5.0% | 0.0 | 0% | -4.09 |
+| 1 drone, K = 1, N = 100 | 20,000 | off | 11 | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | 32.6% | -9.52 |
+| 1 drone, K = 1, N = 100 | 20,000 | on | 28 | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | 0% | -4.07 |
+| 1 drone, K = 1, N = 200 | 1,000 | off | 3 | 3 | 0.30% (0.10-0.88) | 6.7% | 39.7 | 33.0% | -19.03 |
+| 1 drone, K = 1, N = 200 | 1,000 | on | 5 | 5 | 0.50% (0.21-1.17) | 8.4% | 0.0 | 0% | -8.20 |
+| 1 drone, K = 1, N = 500 | 400 | off | 4 | 4 | 1.00% (0.39-2.54) | 9.8% | 99.0 | 33.5% | -47.41 |
+| 1 drone, K = 1, N = 500 | 400 | on | 5 | 5 | 1.25% (0.54-2.89) | 11.5% | 0.0 | 0% | -20.59 |
+| 1 drone, K = 3, N = 500 | 400 | off | 6 | 6 | 1.50% (0.69-3.23) | 11.8% | 100.3 | 33.6% | -47.77 |
+| 1 drone, K = 3, N = 500 | 400 | on | 6 | 6 | 1.50% (0.69-3.23) | 10.2% | 0.0 | 0% | -20.61 |
+| 2 drones, K = 3, N = 500 | 400 | off | 12 | 12 | 3.00% (1.72-5.17) | 17.5% | 199.6 | 55.5% | -95.41 |
+| 2 drones, K = 3, N = 500 | 400 | on | 13 | 14 | 3.25% (1.91-5.48) | 22.0% | 1.8 | 0% | -41.76 |
 
 - Result: no episode with K = 3 reached all three deliveries; with K = 1 a
   delivery episode is a success. The unmasked rates match the earlier
@@ -423,6 +425,110 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   productive, but chance deliveries stay rare (well under 1% of episodes at
   K = 1, N = 100), so on its own it is unlikely to give REINFORCE a learning
   signal; it is a complement to shaping rather than a substitute.
+
+## Final setting with action masking, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-k1-n100-shaping2-mask-seed42`,
+  `-seed43`, `-seed44`. Same as the final setting above (one drone, K = 1,
+  N = 100, `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000
+  steps, moving-average baseline, greedy evaluation) plus `--action-mask`.
+- Question: Does masking alone let REINFORCE find a delivery in the final
+  setting? (Random policy: masking raises the chance delivery rate from
+  0.06% to 0.14% of episodes, see above.)
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061, with
+  the mask applied, as for the unmasked seeds.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries (2,000 episodes) | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 0 | 30 (1.50%) | 0.0051 | 334 s |
+| 43 | 0 / 0 | 0 | 10 (0.50%) | 0.0031 | 336 s |
+| 44 | 0 / 0 | 0 | 40 (2.00%) | 0.0000 | 327 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0 ± 0 | 1.33% ± 0.76 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. The policies became deterministic and stand still, as
+  without masking (unmasked: 1.17% ± 0.74 requested pickups). Requested
+  pickups were 5-5.5% of episodes in the first tenth of training and 0% in
+  the last tenth for all seeds. The three runs trained in parallel with each
+  other and with other jobs, so the times are not comparable with earlier
+  runs.
+- Verdict: failure for all three seeds (no delivery in training or
+  evaluation). Masking does not change the outcome of the final setting.
+
+## Smaller layout: random policy with and without masking
+
+- Layout: the warehouse can be made smaller with the constructor alone. Of
+  the layout arguments only `column_height` (shelves per storage column,
+  default 8) shrinks it: `shelf_rows` is already at its minimum of 1, and
+  `shelf_columns` must be odd and with 1 every storage cell becomes part of
+  the delivery queue (reset fails with no shelves). No change to `rware/`;
+  `train.make_env` passes `column_height` when a config sets it (older
+  configs build the same tiny layout), and `train_reinforce.py` and
+  `random_policy.py` gained `--column-height`.
+
+| `column_height` | Grid (rows x columns) | Shelves | Observation size |
+|---|---|---|---|
+| 8 (tiny, current) | 11 x 10 | 32 | 357 |
+| 4 | 7 x 10 | 16 | 213 |
+| 2 | 5 x 10 | 8 | 141 |
+
+- Measurement: as in the random-policy section above: one drone, K = 1,
+  N = 100, 2,000 episodes (about 200,000 steps), reset seeds 42 + i, action
+  seed 42; results in `runs/random-policy/ch*.json`. The current-layout rows
+  are repeated from above.
+
+| Layout | Mask | Episodes with ≥ 1 delivery | Total deliveries | Rate of episodes with ≥ 1 delivery (95% CI) | Requested pickup | Blocked moves per episode | Mean reward |
+|---|---|---|---|---|---|---|---|
+| `column_height` 8, 20,000 episodes | off | 11 | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | -9.52 |
+| `column_height` 8, 20,000 episodes | on | 28 | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | -4.07 |
+| `column_height` 4 | off | 5 | 5 | 0.25% (0.11-0.58) | 7.0% | 19.6 | -9.47 |
+| `column_height` 4 | on | 9 | 9 | 0.45% (0.24-0.85) | 9.6% | 0.0 | -4.15 |
+| `column_height` 2 | off | 6 | 6 | 0.30% (0.14-0.65) | 9.0% | 19.2 | -9.38 |
+| `column_height` 2 | on | 27 | 27 | 1.35% (0.93-1.96) | 12.7% | 0.0 | -4.17 |
+
+- Result: with masking, `column_height` 2 delivers in 1.35% of episodes,
+  about ten times the current layout (0.14%); the intervals do not overlap.
+  `column_height` 4 with masking (0.45%) is above the current layout's
+  20,000-episode interval but overlaps its 2,000-episode interval
+  (0.05-0.44%). Without masking the smaller layouts are also higher
+  (0.25-0.30% against 0.06%), but by less.
+- Decision: `column_height` 2 is clearly higher, so masked REINFORCE was
+  trained there (next section).
+
+## Smaller layout (`column_height` 2) with action masking, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-ch2-k1-n100-shaping2-mask-seed42`,
+  `-seed43`, `-seed44`. Final setting (one drone, K = 1, N = 100,
+  `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000 steps,
+  moving-average baseline, greedy evaluation) with `--action-mask` and
+  `--column-height 2`.
+- Question: With deliveries about ten times as frequent by chance, does
+  masked REINFORCE learn to deliver?
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061, mask
+  applied.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 12 of 2,005 | 204 (10.17%) | 0.0336 | 270 s |
+| 43 | 0 / 0 | 0 of 2,000 | 16 (0.80%) | 0.0326 | 271 s |
+| 44 | 0 / 0 | 1 of 2,000 | 16 (0.80%) | 0.0260 | 271 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0.22% ± 0.33 of episodes | 3.92% ± 5.41 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. Seed 42 delivered in 12 training episodes, the first in
+  episode 7, all in the first 30% of training (2.5%, 2.5%, 1.0% of episodes
+  per tenth, then 0); its requested pickups peaked at 28.9% of episodes in
+  the second tenth and fell to 3.5% in the last. Seed 44 delivered once
+  (episode 52), seed 43 never. Entropy fell to about 0.03 for all seeds.
+  The runs trained in parallel with each other and with other jobs.
+- Observation: the smaller layout raised requested pickups and gave seed 42
+  some deliveries early in training, but they did not grow: the policy
+  still settled on standing still before deliveries became frequent. The
+  training delivery rate of the first tenth (2.5% for seed 42) is close to
+  the masked random policy's 1.35%, and the policy left that regime within
+  a few hundred episodes.
+- Verdict: failure for all three seeds in evaluation (no delivery). A
+  smaller layout with masking is not enough for the current REINFORCE setup.
 
 ## Template for the next run
 

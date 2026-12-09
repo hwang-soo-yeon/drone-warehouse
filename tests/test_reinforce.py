@@ -235,3 +235,16 @@ def test_action_mask_option(tmp_path):
         check=True, capture_output=True, text=True,
     )
     assert "Episode 1 (seed 100000)" in result.stdout
+
+
+def test_column_height_builds_a_smaller_layout_and_defaults_to_tiny():
+    from train import make_env
+    base = {"env_id": "rware-tiny-1ag-v2", "target_deliveries": 1, "max_steps": 10}
+    for config, grid, shelves in ((base, (11, 10), 32),
+                                  ({**base, "column_height": None}, (11, 10), 32),
+                                  ({**base, "column_height": 2}, (5, 10), 8)):
+        env = make_env(config)
+        env.reset(seed=0)
+        assert env.unwrapped.grid_size == grid
+        assert len(env.unwrapped.shelfs) == shelves
+        env.close()

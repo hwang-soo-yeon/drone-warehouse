@@ -255,6 +255,9 @@ def parse_args():
     train.add_argument("--shaping-scale", type=non_negative_float, default=0.0,
                        help="potential-based shaping toward requested shelves and goals; "
                             "0 disables it (default: 0)")
+    train.add_argument("--column-height", type=positive_int, default=None,
+                       help="shelves per storage column; a smaller value gives a smaller "
+                            "warehouse (default: the registered tiny layout, 8)")
     train.add_argument("--target-deliveries", type=positive_int, default=3, help="K")
     train.add_argument("--max-steps", type=positive_int, default=500, help="N")
     train.add_argument("--seed", type=int, default=42)
@@ -280,6 +283,7 @@ def train(args):
     config = {
         "env_id": f"rware-tiny-{args.drones}ag-v2",
         "request_queue_size": 2,
+        "column_height": args.column_height,
         "target_deliveries": args.target_deliveries,
         "max_steps": args.max_steps,
         "seed": args.seed,

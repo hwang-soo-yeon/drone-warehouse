@@ -20,9 +20,9 @@ import numpy as np
 from train import make_env, positive_int
 
 
-def run(drones, target_deliveries, max_steps, episodes, seed, action_mask):
+def run(drones, target_deliveries, max_steps, episodes, seed, action_mask, column_height=None):
     env = make_env({"env_id": f"rware-tiny-{drones}ag-v2", "target_deliveries": target_deliveries,
-                    "max_steps": max_steps, "cost_scale": 1.0})
+                    "max_steps": max_steps, "cost_scale": 1.0, "column_height": column_height})
     get_masks = env.get_wrapper_attr("action_masks")
     action_count = int(env.action_space.n)
     rng = np.random.default_rng(seed)
@@ -84,6 +84,8 @@ def summarize(rows):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--drones", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--column-height", type=positive_int, default=None,
+                        help="shelves per storage column (default: the tiny layout, 8)")
     parser.add_argument("--target-deliveries", type=positive_int, default=1, help="K")
     parser.add_argument("--max-steps", type=positive_int, default=100, help="N")
     parser.add_argument("--episodes", type=positive_int, default=2000)
@@ -97,8 +99,8 @@ def parse_args():
 def main():
     args = parse_args()
     rows = run(args.drones, args.target_deliveries, args.max_steps, args.episodes, args.seed,
-               args.action_mask)
-    summary = {"drones": args.drones, "target_deliveries": args.target_deliveries,
+               args.action_mask, args.column_height)
+    summary = {"drones": args.drones, "column_height": args.column_height or 8, "target_deliveries": args.target_deliveries,
                "max_steps": args.max_steps, "seed": args.seed,
                "action_mask": args.action_mask, **summarize(rows)}
     text = json.dumps(summary, indent=2)

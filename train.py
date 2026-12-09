@@ -56,8 +56,12 @@ class EpisodeStatistics(gym.Wrapper):
 
 
 def make_env(config, render_mode=None):
+    # column_height is passed only when set, so older configs build the registered layout
+    layout = ({"column_height": config["column_height"]}
+              if config.get("column_height") is not None else {})
     env = gym.make(
         config["env_id"],
+        **layout,
         target_deliveries=config["target_deliveries"],
         max_steps=config["max_steps"],
         max_inactivity_steps=None,
