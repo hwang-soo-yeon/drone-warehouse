@@ -323,3 +323,33 @@ def test_rule_policy_request_boxes_sets_the_first_request():
             assert env.unwrapped.agents[0].carrying_shelf.id == box
     finally:
         env.close()
+
+
+def test_best_by_sample_evaluates_sampled_policy_without_changing_training(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "train_reinforce.py"
+    common = ["--layout", "demo", "--action-mode", "compass", "--action-mask",
+              "--total-timesteps", "300", "--max-steps", "30", "--eval-freq", "100",
+              "--eval-episodes", "2"]
+    runs = {}
+    for name, extra in (("plain", []), ("sample", ["--best-by", "sample",
+                                                   "--sample-eval-episodes", "3"])):
+        runs[name] = tmp_path / name
+        subprocess.run([sys.executable, str(script), "train", "--output-dir",
+                        str(runs[name]), *common, *extra],
+                       check=True, capture_output=True, text=True)
+    settings = json.loads((runs["sample"] / "config.json").read_text())
+    assert settings["best_by"] == "sample" and settings["sample_eval_episodes"] == 3
+    assert json.loads((runs["plain"] / "config.json").read_text())["sample_eval_episodes"] is None
+    with open(runs["sample"] / "evaluations_sample.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["timesteps"] for row in rows] == ["100", "200", "300"]
+    assert not (runs["plain"] / "evaluations_sample.csv").exists()
+
+    def training(run):
+        with open(run / "episodes.csv", newline="") as handle:
+            return [{k: v for k, v in row.items() if k != "seconds"}
+                    for row in csv.DictReader(handle)]
+    assert training(runs["plain"]) == training(runs["sample"])
+    plain = torch.load(runs["plain"] / "final_model.pt")["state_dict"]
+    sampled = torch.load(runs["sample"] / "final_model.pt")["state_dict"]
+    assert all(torch.equal(plain[k], sampled[k]) for k in plain)

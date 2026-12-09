@@ -275,6 +275,14 @@ def parse_args():
     train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
                        help="evaluate with the most probable action or a sampled one "
                             "(default: greedy)")
+    train.add_argument("--best-by", choices=("eval", "sample"), default="eval",
+                       help="eval: keep the checkpoint with the best mean reward of the "
+                            "--eval-policy evaluation (default); sample: additionally evaluate "
+                            "the sampled policy on --sample-eval-episodes episodes at every "
+                            "checkpoint and keep the best of those")
+    train.add_argument("--sample-eval-episodes", type=positive_int, default=20,
+                       help="episodes of the sampled evaluation for --best-by sample "
+                            "(default: 20)")
     add_environment_arguments(train)
     train.add_argument("--action-mask", action="store_true",
                        help="sample only joint actions that action_masks() marks valid "
@@ -340,6 +348,8 @@ def train(args):
         "eval_seed": args.seed + 10_000,
         "eval_start_modes": eval_start_modes(args.start_mode),
         "eval_policy": args.eval_policy,
+        "best_by": args.best_by,
+        "sample_eval_episodes": args.sample_eval_episodes if args.best_by == "sample" else None,
         "action_masking_description": (
             "joint mask from CentralizedWarehouse.action_masks() (product of the per-drone "
             "masks, row-major); invalid logits set to -inf for sampling, evaluation, "
@@ -373,6 +383,15 @@ def train(args):
                                   eval_env.get_wrapper_attr("action_masks")
                                   if args.action_mask else None)
               for prefix, eval_env in eval_envs.items()}
+    sample_agent = None
+    if args.best_by == "sample":
+        sample_agent = PolicyAgent(policy, "sample",
+                                   eval_envs["evaluation"].get_wrapper_attr("action_masks")
+                                   if args.action_mask else None)
+        sample_eval_file = open(output_dir / "evaluations_sample.csv", "w", newline="",
+                                encoding="utf-8")
+        sample_eval_log = csv.writer(sample_eval_file)
+        sample_eval_log.writerow(("timesteps", "episodes", *EVAL_KEYS, "seconds"))
     writer = SummaryWriter(str(output_dir / "tensorboard"))
     episode_file = open(output_dir / "episodes.csv", "w", newline="", encoding="utf-8")
     eval_file = open(output_dir / "evaluations.csv", "w", newline="", encoding="utf-8")
@@ -396,6 +415,12 @@ def train(args):
         results = {prefix: evaluate_policy(agents[prefix], eval_env, config["eval_seed"],
                                            args.eval_episodes)
                    for prefix, eval_env in eval_envs.items()}
+        if sample_agent is not None:
+            # the sampled policy reseeds its own generator per episode, so this does not
+            # change the training run
+            results["evaluation_sample"] = evaluate_policy(
+                sample_agent, eval_envs["evaluation"], config["eval_seed"],
+                args.sample_eval_episodes)
         policy.train()
         seconds = time.perf_counter() - start
         writer.add_scalar("time/training_seconds", seconds, timesteps)
@@ -411,6 +436,11 @@ def train(args):
         eval_log.writerow((timesteps, episodes_done, *(result[k] for k in EVAL_KEYS),
                            round(seconds, 1)))
         eval_file.flush()
+        if sample_agent is not None:
+            result = results["evaluation_sample"]
+            sample_eval_log.writerow((timesteps, episodes_done,
+                                      *(result[k] for k in EVAL_KEYS), round(seconds, 1)))
+            sample_eval_file.flush()
         if result["reward"] > best_reward:
             best_reward = result["reward"]
             save_policy(policy, output_dir / "best_model.pt", config, value_baseline)
@@ -526,6 +556,8 @@ def train(args):
         writer.close()
         episode_file.close()
         eval_file.close()
+        if sample_agent is not None:
+            sample_eval_file.close()
         env.close()
         for eval_env in eval_envs.values():
             eval_env.close()
