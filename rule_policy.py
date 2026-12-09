@@ -49,7 +49,7 @@ _COMPASS_STEPS = {CompassAction.NORTH: _STEP[0], CompassAction.SOUTH: _STEP[1],
                   CompassAction.WEST: _STEP[2], CompassAction.EAST: _STEP[3]}
 
 
-def successors(shelf_cells, loaded, state, compass=False):
+def successors(shelf_cells, loaded, state, compass=False, layer_changes=True):
     """(action, next state) pairs for the transitions of ``action_distances``."""
     rows, cols = shelf_cells.shape
     x, y, z, d = state
@@ -67,18 +67,19 @@ def successors(shelf_cells, loaded, state, compass=False):
         if (0 <= nx < cols and 0 <= ny < rows
                 and not (loaded and z == 0 and shelf_cells[ny, nx])):
             result.append((action, (nx, ny, z, d)))
-    if not shelf_cells[y, x]:
+    if layer_changes and not shelf_cells[y, x]:
         result.append((actions.ASCEND if z == 0 else actions.DESCEND, (x, y, 1 - z, d)))
     return result
 
 
-def first_action(shelf_cells, loaded, state, target, compass=False, costs=_ACTION_COSTS):
+def first_action(shelf_cells, loaded, state, target, compass=False, costs=_ACTION_COSTS,
+                 layer_changes=True):
     """Cheapest first action of a fewest-actions path to ``target`` (x, y at ground level).
 
     ``costs`` maps rotation actions to their cost; a compass move costs as FORWARD.
     """
     noop = CompassAction.NOOP if compass else Action.NOOP
-    distance = action_distances(shelf_cells, loaded, state, {target}, compass)
+    distance = action_distances(shelf_cells, loaded, state, {target}, compass, layer_changes)
     if distance is None:
         return noop, None
     if distance == 0:
@@ -88,8 +89,9 @@ def first_action(shelf_cells, loaded, state, target, compass=False, costs=_ACTIO
         return costs[Action.FORWARD if action in COMPASS_MOVES else Action[action.name]]
 
     best = None
-    for action, nxt in successors(shelf_cells, loaded, state, compass):
-        if action_distances(shelf_cells, loaded, nxt, {target}, compass) == distance - 1:
+    for action, nxt in successors(shelf_cells, loaded, state, compass, layer_changes):
+        if action_distances(shelf_cells, loaded, nxt, {target}, compass,
+                            layer_changes) == distance - 1:
             if best is None or cost(action) < cost(best):
                 best = action
     return best, distance
@@ -98,8 +100,11 @@ def first_action(shelf_cells, loaded, state, target, compass=False, costs=_ACTIO
 class RulePolicy:
     """Nearest-target, shortest-path policy for all drones of one warehouse."""
 
-    def __init__(self, warehouse):
+    def __init__(self, warehouse, ground_only=False):
+        """``ground_only`` plans without ASCEND/DESCEND; a drone that cannot reach its
+        target on the ground waits (NOOP)."""
         self.warehouse = warehouse
+        self.layer_changes = not ground_only
         self.compass = is_compass(warehouse)
         self.actions = warehouse.action_type
 
@@ -134,7 +139,8 @@ class RulePolicy:
             phase, cells = self._targets(agent, shelf_cells, claimed)
             options = []
             for cell in sorted(cells):
-                distance = action_distances(shelf_cells, loaded, state, {cell}, self.compass)
+                distance = action_distances(shelf_cells, loaded, state, {cell}, self.compass,
+                                            self.layer_changes)
                 if distance is not None:
                     options.append((distance, cell))
             action = self.actions.NOOP
@@ -146,11 +152,12 @@ class RulePolicy:
                         action = self.actions.TOGGLE_LOAD
                 else:
                     action, _ = first_action(shelf_cells, loaded, state, target, self.compass,
-                                             warehouse._action_costs)
+                                             warehouse._action_costs, self.layer_changes)
             current = (agent.x, agent.y, agent.z)
             following = current
             if action in MOVING:
-                nxt = dict(successors(shelf_cells, loaded, state, self.compass))[action]
+                nxt = dict(successors(shelf_cells, loaded, state, self.compass,
+                                      self.layer_changes))[action]
                 following = nxt[:3]
                 swap = any(other == following and nxt_other == current
                            for other, nxt_other in planned)
@@ -169,15 +176,16 @@ def joint_action(actions, action_count=len(Action)):
     return index
 
 
-def run_episode(env, seed, check_mask=False, requested_box_id=None):
+def run_episode(env, seed, check_mask=False, requested_box_id=None, ground_only=False):
     """Run one episode with the rule policy; return the same totals as train.run_episode
     plus the step of every delivery. With ``check_mask`` every joint action must be
     valid under ``action_masks()``; ``requested_box_id`` sets the first request, as
-    ``train.py evaluate --request-boxes`` does."""
+    ``train.py evaluate --request-boxes`` does; ``ground_only`` plans without layer
+    changes."""
     options = {"requested_box_id": requested_box_id} if requested_box_id is not None else None
     env.reset(seed=seed, options=options)
     warehouse = env.unwrapped
-    policy = RulePolicy(warehouse)
+    policy = RulePolicy(warehouse, ground_only)
     get_masks = env.get_wrapper_attr("action_masks")
     steps, delivered, delivery_steps = 0, 0, []
     while True:
@@ -198,6 +206,8 @@ def run_episode(env, seed, check_mask=False, requested_box_id=None):
                 "success": info["success"],
                 "requested_pickup": info["episode_requested_pickup"],
                 "delivery_steps": delivery_steps,
+                "requests": info["episode_requests"],
+                "delivered_requests": info["episode_delivered_requests"],
             }
 
 
@@ -221,6 +231,17 @@ def summarize(results):
     }
 
 
+def request_counts(results):
+    """{shelf ID: {"requested": n, "delivered": m}} over all requests of the episodes."""
+    counts = {}
+    for result in results:
+        for shelf in result["requests"]:
+            counts.setdefault(shelf, {"requested": 0, "delivered": 0})["requested"] += 1
+        for shelf in result["delivered_requests"]:
+            counts[shelf]["delivered"] += 1
+    return {shelf: counts[shelf] for shelf in sorted(counts)}
+
+
 def positive_int(value):
     number = int(value)
     if number <= 0:
@@ -235,6 +256,9 @@ def parse_args():
                         help="run the environment as masked training runs do (no extra "
                              "invalid-action penalty) and check that every action is valid")
     parser.add_argument("--episodes", type=positive_int, default=20)
+    parser.add_argument("--ground-only", action="store_true",
+                        help="plan without ASCEND/DESCEND; drones wait when a target cannot "
+                             "be reached on the ground")
     parser.add_argument("--request-boxes", type=positive_int, nargs="+",
                         help="run the episodes once per box ID as the initial request "
                              "(requires random starts and one active request)")
@@ -257,7 +281,9 @@ def main():
         "eval_seed": args.seed,
         "reward_type": "INDIVIDUAL (summed for the team)",
         "policy": "rule-based: nearest requested shelf, nearest goal, nearest empty storage "
-                  "cell, fewest-actions paths; lower-numbered drone has priority",
+                  "cell, fewest-actions paths; lower-numbered drone has priority"
+                  + ("; ground only (no ASCEND/DESCEND)" if args.ground_only else ""),
+        "ground_only": args.ground_only,
         "python_version": platform.python_version(),
     }
     if args.request_boxes:
@@ -265,7 +291,8 @@ def main():
     boxes = args.request_boxes or [None]
     env = make_env(config)
     try:
-        runs = [(box, args.seed + i, run_episode(env, args.seed + i, args.action_masking, box))
+        runs = [(box, args.seed + i, run_episode(env, args.seed + i, args.action_masking, box,
+                                                 args.ground_only))
                 for box in boxes for i in range(args.episodes)]
     finally:
         env.close()
@@ -274,6 +301,7 @@ def main():
         print(f"{label}: {result}")
     results = [result for _, _, result in runs]
     summary = summarize(results)
+    summary["requests_by_shelf"] = request_counts(results)
     if args.request_boxes:
         summary["by_request_box"] = {box: summarize([r for b, _, r in runs if b == box])
                                      for box in args.request_boxes}

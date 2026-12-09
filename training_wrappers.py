@@ -84,7 +84,8 @@ def stationary_shelf_cells(warehouse):
     return cells
 
 
-def action_distances(shelf_cells, loaded, start, targets=None, compass=False):
+def action_distances(shelf_cells, loaded, start, targets=None, compass=False,
+                     layer_changes=True):
     """Fewest actions from ``start`` = (x, y, z, direction) over the state graph.
 
     With rotation actions one action is FORWARD (one cell in the facing
@@ -95,7 +96,8 @@ def action_distances(shelf_cells, loaded, start, targets=None, compass=False):
     stand on a cell. The movement rules follow the environment: at ground level
     a loaded drone cannot enter a cell holding a stationary shelf, a layer
     change is possible only in a cell without a stationary shelf, and a move
-    off the grid does nothing.
+    off the grid does nothing. With ``layer_changes=False`` there are no
+    ASCEND/DESCEND transitions (ground-only paths).
 
     With ``targets`` (a set of (x, y) cells at ground level, any direction) the
     search stops at the nearest target and returns its distance, or None if
@@ -124,7 +126,7 @@ def action_distances(shelf_cells, loaded, start, targets=None, compass=False):
             if (0 <= nx < cols and 0 <= ny < rows
                     and not (loaded and z == 0 and shelf_cells[ny, nx])):
                 following.append((nx, ny, z, d))
-        if not shelf_cells[y, x]:
+        if layer_changes and not shelf_cells[y, x]:
             following.append((x, y, 1 - z, d))
         for nxt in following:
             if nxt not in distance:

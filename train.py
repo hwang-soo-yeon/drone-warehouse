@@ -32,14 +32,21 @@ class EpisodeStatistics(gym.Wrapper):
     """Attach delivery, blocking and unshaped-reward totals to each episode's final info.
 
     ``episode_requested_pickup`` is True when a drone carried a requested shelf at
-    the end of any step of the episode.
+    the end of any step of the episode. ``episode_requests`` lists the IDs of the
+    shelves requested during the episode in the order they were requested, and
+    ``episode_delivered_requests`` those that were delivered (a request leaves
+    the queue only when it is delivered).
     """
 
     def reset(self, **kwargs):
         self.blocked_moves = 0
         self.unshaped_reward = 0.0
         self.requested_pickup = False
-        return self.env.reset(**kwargs)
+        result = self.env.reset(**kwargs)
+        self.queue = [shelf.id for shelf in self.unwrapped.request_queue]
+        self.requests = list(self.queue)
+        self.delivered_requests = []
+        return result
 
     def step(self, action):
         observation, reward, terminated, truncated, info = self.env.step(action)
@@ -49,12 +56,18 @@ class EpisodeStatistics(gym.Wrapper):
         requested = set(warehouse.request_queue)
         self.requested_pickup |= any(agent.carrying_shelf in requested
                                      for agent in warehouse.agents)
+        queue = [shelf.id for shelf in warehouse.request_queue]
+        self.delivered_requests += [shelf for shelf in self.queue if shelf not in queue]
+        self.requests += [shelf for shelf in queue if shelf not in self.queue]
+        self.queue = queue
         if terminated or truncated:
             info = dict(info)
             info["deliveries"] = warehouse.deliveries_completed
             info["episode_blocked_moves"] = self.blocked_moves
             info["episode_unshaped_reward"] = self.unshaped_reward
             info["episode_requested_pickup"] = self.requested_pickup
+            info["episode_requests"] = list(self.requests)
+            info["episode_delivered_requests"] = list(self.delivered_requests)
             info["success"] = terminated
         return observation, reward, terminated, truncated, info
 
@@ -292,6 +305,10 @@ def add_environment_arguments(parser):
                         help="number of drones (default: 1)")
     parser.add_argument("--layout", choices=("tiny", "demo"), default="tiny",
                         help="demo uses a 3x3 warehouse with two boxes and one active request")
+    parser.add_argument("--layout-string", default=None,
+                        help="custom warehouse map passed to the environment's layout argument "
+                             "(X shelf, . aisle, g goal; rows separated by \\n); one active "
+                             "request, as with demo")
     parser.add_argument("--column-height", type=positive_int, default=None,
                         help="shelves per storage column of the tiny layout; a smaller value "
                              "gives a smaller warehouse (default: 8)")
@@ -321,10 +338,17 @@ def check_environment_arguments(parser, args):
     loaded_start = args.start_mode != "random"
     if args.layout == "demo" and args.start_mode == "across-corridor":
         parser.error("--layout demo has no aisle opposite a storage cell for across-corridor starts")
-    if args.layout == "demo" and args.column_height is not None:
+    if args.layout_string is not None:
+        args.layout_string = args.layout_string.replace("\\n", "\n")
+        if args.layout != "tiny":
+            parser.error("--layout-string replaces --layout; do not combine them")
+        if args.start_mode == "across-corridor":
+            parser.error("--layout-string supports random, easy, adjacent and two-step starts")
+    if (args.layout == "demo" or args.layout_string is not None) and args.column_height is not None:
         parser.error("--column-height applies to the tiny layout only")
+    small_map = args.layout == "demo" or args.layout_string is not None
     if args.target_deliveries is None:
-        args.target_deliveries = 1 if loaded_start or args.layout == "demo" else 3
+        args.target_deliveries = 1 if loaded_start or small_map else 3
     if loaded_start and (args.drones != 1 or args.target_deliveries != 1):
         parser.error(f"--start-mode {args.start_mode} requires --drones 1 and --target-deliveries 1")
 
@@ -332,16 +356,18 @@ def check_environment_arguments(parser, args):
 def environment_config(args, action_masking):
     """Run-configuration entries read by ``make_env``."""
     loaded_start = args.start_mode != "random"
-    demo_layout = args.layout == "demo"
+    layout = getattr(args, "layout_string", None)
+    if layout is None and args.layout == "demo":
+        layout = DEMO_LAYOUT
     return {
         "env_id": f"rware-tiny-{args.drones}ag-v2",
-        "layout_name": args.layout,
-        "layout": DEMO_LAYOUT if demo_layout else None,
+        "layout_name": "custom" if getattr(args, "layout_string", None) else args.layout,
+        "layout": layout,
         "column_height": args.column_height,
         "action_mode": args.action_mode,
         "action_cost_mode": args.action_cost_mode,
         "start_mode": args.start_mode,
-        "request_queue_size": 1 if loaded_start or demo_layout else 2,
+        "request_queue_size": 1 if loaded_start or layout is not None else 2,
         "target_deliveries": args.target_deliveries,
         "max_steps": args.max_steps,
         "reward_type": "INDIVIDUAL (summed for the team)",

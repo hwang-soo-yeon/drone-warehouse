@@ -210,3 +210,72 @@ def test_reinforce_on_compass_demo_with_mask_and_request_features(tmp_path):
     actions = [line.split("actions=(")[1].split(")")[0]
                for line in result.stdout.splitlines() if "actions=(" in line]
     assert actions and set(actions) <= {a.name for a in CompassAction}
+
+
+# A map whose shelf rows block the whole width: the top row (shelves 1-3) can
+# reach the goal only by flying over the middle row (shelves 4-6) at z = 1.
+BARRIER_LAYOUT = "XXX\n...\nXXX\n...\n.g."
+BARRIER = {"env_id": "rware-tiny-1ag-v2", "layout": BARRIER_LAYOUT, "action_mode": "compass",
+           "action_cost_mode": "uniform", "action_masking": True,
+           "penalize_invalid_actions": False, "request_features": True,
+           "target_deliveries": 1, "max_steps": 100, "request_queue_size": 1}
+
+
+def test_ground_only_distances_have_no_layer_changes():
+    shelves = np.zeros((3, 3), dtype=bool)
+    shelves[1, :] = True
+    reached = action_distances(shelves, True, (1, 0, 0, 0), compass=True, layer_changes=False)
+    assert all(z == 0 for (_, _, z, _) in reached)
+    assert action_distances(shelves, True, (1, 0, 0, 0), {(1, 2)}, compass=True,
+                            layer_changes=False) is None
+    assert action_distances(shelves, True, (1, 0, 0, 0), {(1, 2)}, compass=True) == 4
+
+
+@pytest.mark.parametrize("box,top_row", [(1, True), (2, True), (3, True), (4, False),
+                                         (5, False), (6, False)])
+def test_ground_only_rule_policy_fails_exactly_on_the_top_row(box, top_row):
+    from rule_policy import run_episode
+    env = make_env(BARRIER, observe_action_mask=False)
+    try:
+        for seed in range(3):
+            default = run_episode(env, seed, check_mask=True, requested_box_id=box)
+            assert default["success"] and default["requests"][0] == box
+            assert default["delivered_requests"] == [box]
+            ground = run_episode(env, seed, check_mask=True, requested_box_id=box,
+                                 ground_only=True)
+            assert ground["success"] is not top_row
+    finally:
+        env.close()
+
+
+def test_episode_statistics_list_requests_in_order():
+    from rule_policy import run_episode
+    env = make_env({**BARRIER, "target_deliveries": 3, "max_steps": 300},
+                   observe_action_mask=False)
+    try:
+        result = run_episode(env, 7)
+        assert result["deliveries"] == 3
+        assert len(result["requests"]) == 4  # three delivered plus the replacement
+        assert result["delivered_requests"] == result["requests"][:3]
+    finally:
+        env.close()
+
+
+def test_layout_string_argument_builds_a_custom_one_request_map(tmp_path):
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(ROOT / "train_reinforce.py"), "train", "--layout-string",
+         "XXX\n...\nXXX\n...\n.g.", "--action-mode", "compass", "--action-mask",
+         "--total-timesteps", "50", "--max-steps", "20", "--eval-freq", "50",
+         "--eval-episodes", "1", "--output-dir", str(run_dir)],
+        check=True, capture_output=True, text=True,
+    )
+    config = json.loads((run_dir / "config.json").read_text())
+    assert config["layout"] == BARRIER_LAYOUT and config["layout_name"] == "custom"
+    assert config["request_queue_size"] == 1 and config["target_deliveries"] == 1
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "train_reinforce.py"), "train", "--layout-string",
+         BARRIER_LAYOUT, "--layout", "demo", "--output-dir", str(tmp_path / "x")],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2 and "--layout-string" in result.stderr
