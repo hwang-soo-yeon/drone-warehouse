@@ -30,6 +30,8 @@ setup(
     extras_require={
         "test": ["pytest"],
         "training": ["stable-baselines3>=2.3,<3", "tensorboard>=2.14,<3"],
+        # figures from run logs (checks/plot_k3_curves.py)
+        "plots": ["matplotlib>=3.5"],
     },
     include_package_data=True,
 )

@@ -222,6 +222,14 @@ Install the optional training dependencies in the same virtual environment:
 python -m pip install -e '.[training]'
 ```
 
+To draw learning curves from run logs (`checks/plot_k3_curves.py`), also
+install the plotting extra:
+
+```sh
+python -m pip install -e '.[training,plots]'
+python checks/plot_k3_curves.py figures/k3-3x3-reinforce-vs-dqn.png   --reinforce RUN [RUN ...] --dqn RUN [RUN ...]
+```
+
 Start a run (the output directory must not already exist):
 
 ```sh
