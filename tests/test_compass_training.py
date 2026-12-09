@@ -299,3 +299,55 @@ def test_random_policy_records_custom_layout_and_first_request_rows(tmp_path):
     first = summary["first_request_by_row"]
     assert set(first) <= {"0", "2"} and sum(v["episodes"] for v in first.values()) == 20
     assert sum(v["successes"] for v in first.values()) == summary["successful_episodes"]
+
+
+def test_normalized_observation_covers_task_target_features():
+    config = {**DEMO, "layout": "X.X\n...\nXXX\n...\n.g.", "request_features": True,
+              "task_target_features": True, "normalize_obs": True, "action_masking": True,
+              "request_pool": [1, 2]}
+    env = make_env(config, observe_action_mask=False)
+    plain = make_env({**config, "normalize_obs": False}, observe_action_mask=False)
+    try:
+        observation, _ = env.reset(seed=5)
+        raw, _ = plain.reset(seed=5)
+        assert observation.shape == raw.shape
+        assert np.allclose(observation[-5:], raw[-5:])  # offsets and phase flags unchanged
+        rng = np.random.default_rng(0)
+        for _ in range(100):
+            valid = np.flatnonzero(env.get_wrapper_attr("action_masks")())
+            action = int(rng.choice(valid))
+            observation, _, terminated, truncated, _ = env.step(action)
+            assert np.all(observation <= 1) and np.all(observation >= -1)
+            if terminated or truncated:
+                env.reset(seed=6)
+    finally:
+        env.close()
+        plain.close()
+
+
+def test_reinforce_on_oskars_barrier_layout_with_request_pool(tmp_path):
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(ROOT / "train_reinforce.py"), "train", "--layout", "barrier",
+         "--request-pool", "1", "2", "--action-mode", "compass", "--action-mask",
+         "--request-features", "--normalize-obs", "--target-deliveries", "3",
+         "--total-timesteps", "300", "--max-steps", "60", "--eval-freq", "300",
+         "--eval-episodes", "1", "--output-dir", str(run_dir)],
+        check=True, capture_output=True, text=True,
+    )
+    config = json.loads((run_dir / "config.json").read_text())
+    assert config["layout"] == "X.X\n...\nXXX\n...\n.g." and config["layout_name"] == "barrier"
+    assert config["request_pool"] == [1, 2] and config["request_queue_size"] == 1
+    env = make_env(config, observe_action_mask=False)
+    try:
+        for seed in range(20):
+            env.reset(seed=seed)
+            assert env.unwrapped.request_queue[0].id in (1, 2)
+    finally:
+        env.close()
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "train_reinforce.py"), "train", "--layout", "barrier",
+         "--request-pool", "1", "2", "--start-mode", "easy", "--output-dir", str(tmp_path / "x")],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2 and "--request-pool" in result.stderr
