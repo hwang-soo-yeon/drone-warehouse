@@ -903,6 +903,37 @@ including the one made after the last delivery, which is never served):
   succeeds in 18.5% of the row-0 episodes, so ASCEND-over-the-row paths do
   occur by chance, a little over half as often as row-2 deliveries.
 
+## Barrier layout with REINFORCE, K = 3: setting B, 1,000,000 steps, seed 42
+
+- Run `runs/one-drone-reinforce-barrier-k3-1m-B-seed42`: environment as in
+  the barrier K = 3 reference (`runs/barrier-env-args.txt`), training as
+  setting B above (`--learning-rate 0.0001 --entropy-coef 0.01 --best-by
+  sample --sample-eval-episodes 20`), 1,000,000 steps.
+- Evaluation: `train_reinforce.py evaluate RUN --model best --request-boxes
+  1 2 3 4 5 6 --episodes 20 --seed 100000`, sampled and greedy (all six
+  boxes instead of 1 and 2, so both shelf rows are covered; logs
+  `runs/eval-barrier-k3-1m-best-*.log`). From the action records: ASCEND
+  while carrying a shelf, steps carrying a shelf at z = 1 above a
+  stationary shelf ("flyover steps"), and crossings, where a carried shelf
+  goes from row ≤ 1 over row 2 to row ≥ 3, the move a row-0 delivery needs.
+
+| Policy | K = 3, first request in row 0 / row 2 (of 60) | Deliveries per episode, row 0 / row 2 | Loaded ASCEND | Flyover steps | Crossings (episodes) |
+|---|---|---|---|---|---|
+| Sampled, best (675,000 steps) | 0 / 0 | 0.30 / 0.17 | 6,079 | 6,481 | 468 (119 of 120) |
+| Greedy, best | 0 / 0 | 0 / 0 | 7,456 | 15 | 10 (10) |
+| Masked random policy (2,000 episodes) | 0 / 1 of 2,000 | 0.28 overall | | | |
+
+- Training: 2,000 episodes, 2 with all three deliveries; at least one
+  delivery in 24.4% (last half 29-35% per tenth), 0.26 deliveries per
+  episode. The masked random policy: 25.6% and 0.28. Entropy rose from 1.26
+  to about 1.49 and stayed there. Sampled checkpoint evaluations never
+  completed K = 3.
+- Result: failure. The policy is no better than a random one with masking.
+  It flies a carried shelf over row 2 often (the sampled policy crosses in
+  119 of 120 episodes), but not as part of a delivery sequence: 0.2-0.3
+  deliveries per episode. Three deliveries in a row on this map are too rare
+  by chance (1 in 2,000) to give REINFORCE a learning signal. Next: K = 1.
+
 ## Template for the next run
 
 ```text
