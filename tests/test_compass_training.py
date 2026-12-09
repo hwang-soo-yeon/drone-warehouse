@@ -283,3 +283,19 @@ def test_layout_string_argument_builds_a_custom_one_request_map(tmp_path):
         capture_output=True, text=True,
     )
     assert result.returncode == 2 and "--layout-string" in result.stderr
+
+
+def test_random_policy_records_custom_layout_and_first_request_rows(tmp_path):
+    output = tmp_path / "summary.json"
+    subprocess.run(
+        [sys.executable, str(ROOT / "random_policy.py"), "--layout-string",
+         "XXX\n...\nXXX\n...\n.g.", "--action-mode", "compass", "--action-mask",
+         "--by-request", "--episodes", "20", "--max-steps", "50", "--output", str(output)],
+        check=True, capture_output=True, text=True,
+    )
+    summary = json.loads(output.read_text())
+    assert summary["layout"] == "custom" and summary["layout_string"] == BARRIER_LAYOUT
+    assert summary["column_height"] is None
+    first = summary["first_request_by_row"]
+    assert set(first) <= {"0", "2"} and sum(v["episodes"] for v in first.values()) == 20
+    assert sum(v["successes"] for v in first.values()) == summary["successful_episodes"]

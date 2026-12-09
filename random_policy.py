@@ -100,12 +100,27 @@ def parse_args():
     return args
 
 
+def first_request_counts(rows):
+    """{row of the first requested shelf: episodes, successes, success rate and 95% CI}."""
+    counts = {}
+    for row in rows:
+        entry = counts.setdefault(row["requests"][0]["row"], [0, 0])
+        entry[0] += 1
+        entry[1] += row["success"]
+    return {value: {"episodes": n, "successes": k, "success_rate": k / n,
+                    "success_rate_95ci": list(wilson_interval(k, n))}
+            for value, (n, k) in sorted(counts.items())}
+
+
 def main():
     args = parse_args()
     config = environment_config(args, args.action_mask)
     rows = run(config, args.episodes, args.seed, args.action_mask)
-    summary = {"drones": args.drones, "layout": args.layout,
-               "column_height": args.column_height or (8 if args.layout == "tiny" else None),
+    custom = args.layout_string is not None
+    summary = {"drones": args.drones, "layout": "custom" if custom else args.layout,
+               **({"layout_string": args.layout_string} if custom else {}),
+               "column_height": (None if custom
+                                 else args.column_height or (8 if args.layout == "tiny" else None)),
                "action_mode": args.action_mode, "action_cost_mode": args.action_cost_mode,
                "start_mode": args.start_mode, "target_deliveries": args.target_deliveries,
                "max_steps": args.max_steps, "seed": args.seed,
@@ -115,6 +130,7 @@ def main():
         from rule_policy import request_counts
         summary["requests_by_shelf"] = request_counts(rows)
         summary["requests_by_row"] = request_counts(rows, "row")
+        summary["first_request_by_row"] = first_request_counts(rows)
     text = json.dumps(summary, indent=2)
     print(text)
     if args.output:
