@@ -246,6 +246,58 @@ training. List them with `python train.py replay RUN_DIR` or play selected ones
 with `python train.py replay RUN_DIR --episodes 1 5 --render`.
 See [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md) for experiment settings and results.
 
+# REINFORCE training
+
+`train_reinforce.py` trains a centralized REINFORCE policy with the same
+environment, options, evaluation seeds and run folder layout as `train.py`.
+It needs the same training dependencies:
+
+```sh
+python train_reinforce.py train --output-dir runs/one-drone-reinforce
+tensorboard --logdir runs/one-drone-reinforce/tensorboard
+python train_reinforce.py evaluate runs/one-drone-reinforce --episodes 1 --render
+```
+
+Each run folder also contains `episodes.csv` and `evaluations.csv`, indexed by
+environment steps. `--eval-policy greedy|sample` chooses whether evaluation
+takes the most probable action or samples from the policy; the choice is
+stored in `config.json` and can be overridden with `evaluate --policy`.
+Both training scripts accept the same reward and input options, implemented
+as wrappers in `training_wrappers.py`:
+
+- `--cost-scale` multiplies the action and blocked-move costs (0 leaves only
+  the delivery reward);
+- `--normalize-obs` scales each observation entry to [0, 1] by its own bound;
+- `--shaping-scale` adds potential-based reward shaping toward requested
+  shelves and goal cells. Evaluation reports the reward without shaping as
+  `reward` and with shaping as `shaped_reward`.
+
+`train.py` also accepts `--target-update-interval` and `--train-freq`
+(library defaults 10000 and 4). `train_reinforce.py` accepts
+`--baseline moving-average|value`: a per-time-step moving average of past
+returns (default) or a state-value network fitted to the returns.
+
+See
+[EXPERIMENTS_REINFORCE.md](EXPERIMENTS_REINFORCE.md) for experiment settings
+and results.
+
+# Rule-based reference policy
+
+`rule_policy.py` runs a fixed policy on the same environment and reports
+deliveries, steps per delivery, the environment reward (no shaping) and
+blocked moves. Each drone goes to the nearest requested shelf and picks it
+up, carries it to the nearest goal cell, then puts the delivered shelf down
+in the nearest empty storage cell. Distances and paths use the
+fewest-actions search of `training_wrappers.py` (moves, turns and layer
+changes; a loaded drone cannot enter a shelf cell at ground level). With
+several drones, the lower-numbered drone has priority in a conflict and the
+other waits.
+
+```sh
+python rule_policy.py --drones 1 --target-deliveries 1 --max-steps 100 \
+    --episodes 20 --seed 10042 --output-dir runs/rule-one-drone-k1-n100
+```
+
 # Human Play
 
 We also provide a simple script that allows you to play the environment as a human. This is useful for debugging and understanding the environment dynamics. To play the environment, run the following command:

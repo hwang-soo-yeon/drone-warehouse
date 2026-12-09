@@ -1,0 +1,542 @@
+# REINFORCE experiment log
+
+Record the idea, settings, and results of each REINFORCE training run here.
+The run configurations are in `runs/` and can be committed. Generated models,
+CSV logs and TensorBoard logs are ignored by Git and need separate backup if
+needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
+
+## Shared setup
+
+- Environment: tiny warehouse, centralized policy over joint actions
+  (`train_reinforce.py`); the environment and wrappers are imported from
+  `train.py`, so they match the DQN runs.
+- Actions: seven per drone; no action masking.
+- Episode: target K = 3 deliveries, maximum N = 500 steps, two active requests.
+- Rewards: individual rewards summed for the team, including action costs
+  (0.01 for no-op, turning and loading, 0.05 forward, 0.15 ascend/descend,
+  0.20 extra per blocked move, +10 per delivery). `--cost-scale` (in both
+  `train.py` and `train_reinforce.py`, stored as `cost_scale`) multiplies the
+  action and blocked-move costs; 1 is the environment default, 0 leaves only
+  the delivery reward. The environment code is unchanged.
+- Optional inputs and rewards (both scripts, wrappers in `training_wrappers.py`,
+  stored in `config.json`; off unless stated):
+  - `--normalize-obs`: each observation entry is divided by its own upper
+    bound (layout maps 1; x and y by grid width/height - 1; z 1; direction 3;
+    shelf ID by the shelf count; carrier ID by the drone count; step counter by
+    N; delivery counter by K). The observation space declares one shared bound
+    (500) for all entries, which would squeeze positions into 0-0.02, so it is
+    not used directly. Entries equal to -1 mean "limit switched off" (here the
+    inactivity counter); they are constant in a run and are kept at -1.
+  - `--shaping-scale c`: potential-based shaping F = gamma Phi(s') - Phi(s)
+    with the training gamma, summed over drones; Phi(s') = 0 on termination,
+    the real next state on truncation. Per drone, with d-hat = BFS distance /
+    d_max (d_max = (rows - 1) + (cols - 1) + 1 = 20 on the tiny map, clipped
+    to 1): unloaded, Phi = c (0 - d-hat to the nearest requested shelf);
+    carrying a requested shelf, Phi = c (1 - d-hat to the nearest goal cell);
+    carrying an unrequested shelf, Phi = -c. The BFS counts cell moves and
+    layer changes and follows the movement rules (a loaded drone cannot enter
+    a stationary shelf's cell at ground level; layer changes only where no
+    stationary shelf stands). Evaluation `reward` excludes shaping;
+    `shaped_reward` includes it.
+- Shaping distance (from these runs on): d is the fewest actions to the
+  target over states (x, y, layer, direction): forward moves, quarter turns
+  and layer changes each count one; the ground detour and shelf-cell rules
+  are unchanged. d_max = 22, the largest such distance from any state to any
+  ground cell on the shelf-free tiny map (loaded paths with all shelves in
+  place reach at most 17, so clipping is rare). One action closer raises Phi
+  by c / 22; staying in place changes the shaped reward by
+  (gamma - 1) Phi = +0.01 c d-hat for an unloaded drone (Phi <= 0).
+- Policy: MLP with two hidden layers of 64 ReLU units and a softmax over the
+  joint actions; Adam, learning rate 0.001.
+- Update: one update per finished episode with
+  loss = -sum_t gamma^t (G_t - b_t) log pi(a_t|s_t), gamma = 0.99.
+  b_t is a per-time-step exponential moving average of earlier episodes'
+  returns (rate 0.05), held constant in the loss. When the step budget ends
+  mid-episode, that partial episode is not used for an update.
+- Seed: 42. Checkpoint evaluation uses five fixed seeds starting at 10042,
+  every 10,000 environment steps, as for DQN. The evaluation policy
+  (`greedy` = most probable action, `sample` = drawn from the policy, reseeded
+  per episode) is stored as `eval_policy` in each `config.json`.
+- Logs: `episodes.csv` (every training episode), `evaluations.csv` (every
+  checkpoint: reward, length, deliveries, blocked moves, success, training
+  seconds) and TensorBoard, all indexed by environment steps. From the K = 1
+  runs on, both files also record `requested_pickup` (a drone carried a
+  requested shelf during the episode), and `episodes.csv` records the shaping
+  share of the returns: `shaping_G0` and `env_G0` (G^F_0 and G^E_0, where
+  G^F_t is the discounted return of the shaping terms alone and
+  G^E_t = G_t - G^F_t), their mean absolute values over the episode, and
+  `shaping_end_term` = gamma^T Phi(s_T), the only action-dependent part of the
+  shaping in the loss.
+- Versions for the runs below: PyTorch 2.14.1 (CPU), Python 3.10.10. The DQN
+  runs used PyTorch 2.8.0; each `config.json` records `torch_version` (and,
+  from the 200,000-step baseline on, `python_version` and `gamma`).
+
+## One-drone short run
+
+- Run: `runs/one-drone-reinforce-short`; one drone, 50,000 steps (100
+  episodes), greedy evaluation.
+- Idea: Before a full 200,000-step run, check whether REINFORCE produces any
+  delivery at all with one drone.
+- Settings changed from the shared setup: training steps 50,000 instead of the
+  DQN default 200,000.
+- Result: No delivery in any of the 100 training episodes or in any
+  evaluation. Every greedy evaluation averaged reward -5.00, 500 steps, zero
+  blocked moves, 0% success; training took 23 s. Re-evaluating the final
+  policy with sampled actions on the same seeds also gave zero deliveries
+  (reward -5.00 to -5.12).
+- Observation: The training return rose from -12.4 (first episode, 17
+  blocked moves) to about -5, and the mean policy entropy fell from 1.18 to
+  about 0.8 (uniform: 1.95). The greedy policy turns LEFT in place every step,
+  the cheapest way to spend 500 steps. For comparison, a uniform random policy
+  delivered in 1 of 100 episodes of 500 steps (93 of them picked up a shelf),
+  so with episodes as the update unit a delivery is rarely seen before the
+  policy settles on cheap actions.
+- Next question: to be decided (e.g. a longer run, a lower learning rate, or an
+  entropy bonus to keep exploring).
+
+## One-drone baseline (DQN conditions)
+
+- Run: `runs/one-drone-reinforce`; one drone, K = 3, N = 500, 200,000 steps
+  (400 episodes), seed 42, greedy evaluation, cost scale 1.
+- Idea: Record REINFORCE under the same conditions as the DQN one-drone
+  baseline (`runs/one-drone-dqn`) with the current settings.
+- Settings changed from the shared setup: none.
+- Result: All 20 evaluations averaged zero deliveries, 0% success, reward
+  -5.00, zero blocked moves and 500 steps. No delivery in any of the 400
+  training episodes. Training took 92 s. Sampled re-evaluation of the final
+  policy on seeds 10042-10046 also gave zero deliveries and reward -5.00.
+- Observation: Blocked moves per training episode fell from 3.5 (episodes
+  1-50) to 0.0 (episodes 351-400) and the return from -6.48 to -5.00. The
+  policy entropy stayed near 0.66-0.80, but only among actions costing 0.01:
+  the drone stays at its start cell (0, 7) for the whole episode. DQN under
+  the same conditions also had zero evaluation deliveries (final reward -5).
+- Next question: Is the cost design the reason, or are deliveries too rare to
+  be found? Repeat with all costs set to zero.
+
+## One-drone diagnostic without costs
+
+- Run: `runs/one-drone-reinforce-no-cost`; one drone, K = 3, N = 500,
+  200,000 steps (400 episodes), seed 42, greedy evaluation, cost scale 0.
+- Idea: Separate the two possible causes of the baseline failure: the action
+  costs push the policy to stand still, or deliveries are too rare to be found
+  at all. With every cost at zero the only reward is +10 per delivery, so
+  standing still is no longer preferred.
+- Settings changed from the shared setup: `--cost-scale 0` (action and
+  blocked-move costs zero; delivery reward +10 unchanged).
+- Result: No delivery in any of the 400 training episodes, so the number of
+  training deliveries did not increase. All 20 evaluations averaged reward 0,
+  zero deliveries, zero blocked moves and 500 steps; 0% success. Training took
+  121 s.
+- Observation: Every return was 0, so G_t - b_t = 0 and every loss was
+  exactly 0; the final weights are identical to the initial ones and the
+  entropy stayed at 1.30. Blocked moves stayed at about 16 per training
+  episode, so the drone did move around. The initial policy is not uniform:
+  the elapsed-step input (0-499, unnormalized, as for DQN) dominates the
+  logits, and NOOP rises from 0.19 at step 0 to 0.82 at step 499 while
+  FORWARD falls from 0.13 to 0.00. A uniform random policy delivered in 2 of
+  400 episodes (0.5%) with the same budget.
+- Conclusion: Removing the costs does not help, because no delivery is ever
+  sampled and REINFORCE then has no learning signal at all. The cost design
+  makes the baseline settle on standing still, but the underlying cause is
+  that a first delivery is too rare under the initial policy.
+- Next question: to be decided.
+
+## One-drone baseline with normalized observations
+
+- Run: `runs/one-drone-reinforce-normalized`; baseline conditions (one drone,
+  K = 3, N = 500, 200,000 steps, seed 42, cost scale 1, greedy evaluation)
+  with `--normalize-obs`.
+- Idea: Remove the bias of the untrained policy toward NOOP late in the
+  episode, caused by the unnormalized elapsed-step input.
+- Settings changed from the shared setup: `--normalize-obs`.
+- Initial policy (seed 42 initialization, evaluation seeds 10042-10044):
+  unnormalized, step 0 NOOP 0.19 / FORWARD 0.13 (entropy 1.93) and step 499
+  NOOP 0.82 / FORWARD 0.00 (entropy 0.65); normalized, every action
+  0.13-0.17 at both step 0 and step 499 (entropy 1.94; uniform 1.95).
+- Result: No delivery in any of the 400 training episodes; all 20
+  evaluations averaged reward -5.00, zero deliveries, zero blocked moves, 500
+  steps, 0% success. Training took 98 s.
+- Observation: Exploration lasted longer than in the unnormalized baseline:
+  episodes 1-50 had entropy 1.73 (baseline 0.73) and 50.1 blocked moves per
+  episode (baseline 3.5). The policy still converged to standing still
+  (episodes 351-400: entropy 0.70, return -5.02, no blocked moves).
+- Conclusion: Normalization fixes the input bias but not the lack of a
+  delivery signal.
+
+## One-drone baseline with normalization and shaping
+
+- Run: `runs/one-drone-reinforce-normalized-shaping`; baseline conditions
+  with `--normalize-obs --shaping-scale 1`.
+- Idea: Give a dense signal toward requested shelves and goal cells without
+  changing which policy is optimal (potential-based shaping), so that
+  REINFORCE learns to approach a delivery before ever completing one.
+- Settings changed from the shared setup: `--normalize-obs`,
+  `--shaping-scale 1`.
+- Result: No delivery in any of the 400 training episodes, so training
+  deliveries did not increase. All 20 evaluations averaged unshaped reward
+  -5.00, zero deliveries, zero blocked moves, 500 steps, 0% success. Training
+  took 183 s (the BFS adds about 85 s).
+- Observation: As with normalization alone, exploration was high at first
+  (episodes 1-50: entropy 1.76, 53 blocked moves) and then the policy
+  settled (episodes 351-400: entropy 0.49, unshaped return about -5.2, shaped
+  return about -4.2). Sampling 20 episodes, the policy picked up a requested
+  shelf in 2 episodes at initialization and in 1 after training.
+- Explanation: With Monte Carlo returns, shaping telescopes:
+  sum_k gamma^(k-t) F_k = gamma^(T-t) Phi(s_T) - Phi(s_t). The -Phi(s_t)
+  term does not depend on the action, so it adds variance but no expected
+  gradient. The remaining term, multiplied by the gamma^t weight of the loss,
+  is gamma^T Phi(s_T) for every t, and gamma^T = 0.99^500 = 0.0066. Under the
+  current loss and N = 500, potential-based shaping therefore gives REINFORCE
+  almost no directional signal. A bootstrapped method such as DQN receives
+  F at each step instead.
+- Next question: Does shortening the episode bring the shaping signal back?
+
+## One drone, K = 1, N = 100, normalized
+
+- Run: `runs/one-drone-reinforce-k1-n100`; one drone, K = 1, N = 100,
+  200,000 steps (2,000 episodes), seed 42, cost scale 1, `--normalize-obs`,
+  greedy evaluation.
+- Idea: Shorter episodes give five times more updates for the same step
+  budget, and with N = 100 gamma^N = 0.37 instead of 0.0066, so shaping (next
+  run) can contribute. This run is the reference without shaping.
+- Settings changed from the shared setup: K = 1, N = 100, `--normalize-obs`.
+- Result: No delivery in any of the 2,000 training episodes. All 20
+  evaluations averaged zero deliveries, reward -1.00, 100 steps, 0% success.
+  Requested pickups in training: 33 of 2,000 episodes (1.7%), falling from
+  3.2% in the first 250 episodes to 0.4-1.2% later. Training took 102 s.
+- Observation: The policy became nearly deterministic (entropy 0.99 in the
+  first 250 episodes, 0.09 at the end) and stands still (return -1.00 =
+  100 x 0.01).
+
+## One drone, K = 1, N = 100, normalized, shaping
+
+- Run: `runs/one-drone-reinforce-k1-n100-shaping`; as above with
+  `--shaping-scale 1`.
+- Idea: Check whether the shaping signal reaches the policy update when the
+  episode is short.
+- Settings changed from the shared setup: K = 1, N = 100, `--normalize-obs`,
+  `--shaping-scale 1`.
+- Result: No delivery in any of the 2,000 training episodes; all 20
+  evaluations averaged zero deliveries, unshaped reward -1.00, 100 steps, 0%
+  success. Requested pickups in training: 11 of 2,000 episodes (0.5%): 2.4%
+  in the first 250 episodes, 0% after 75,000 steps. Training took 209 s.
+- Shaping share of the return (means per 25,000 steps): mean |G^F_t| was
+  0.20 in the first 25,000 steps and 0.09-0.10 later, against mean |G^E_t|
+  0.68 and then 0.37 (about 25-30% of the unshaped return's size). The
+  action-dependent end term gamma^T Phi(s_T) averaged -0.15 at first and
+  about -0.09 later (N = 500: at most 0.0066 in size). The signal is
+  therefore present with N = 100. G^F_0 settled at about +0.16, which is
+  (gamma^100 - 1) Phi(s_0) for a drone that does not move.
+- Observation: Entropy fell faster than without shaping (0.01 after 50,000
+  steps, against 0.17) and the policy stood still. At scale 1 one cell
+  closer raises the potential by 0.05, the same as the forward cost, so
+  approaching a shelf earns at most about +0.01 per step over standing
+  still, while the turns it needs cost the same as waiting (see the DQN shaping
+  run in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md)).
+- Uniform random policy with the same 200,000-step budget (one drone):
+  episodes with a delivery 2 of 2,000 (K = 1, N = 100), 3 of 1,000
+  (K = 1, N = 200), 4 of 400 (K = 1, N = 500), 4 of 400 (K = 3, N = 500);
+  requested pickups 4.5%, 7.1%, 9.5% and 7.0% of episodes. The number of
+  deliveries reached by chance per step budget hardly depends on N.
+- Next question: to be decided (final K and N for the DQN/REINFORCE
+  comparison).
+
+## One drone, K = 1, N = 100, normalized, shaping 2 and 5
+
+- Runs: `runs/one-drone-reinforce-k1-n100-shaping2`,
+  `runs/one-drone-reinforce-k1-n100-shaping5`; one drone, K = 1, N = 100,
+  200,000 steps (2,000 episodes), seed 42, cost scale 1, `--normalize-obs`,
+  `--shaping-scale 2` or `5`, greedy evaluation. K = 1, N = 100 is the
+  comparison condition for the one-drone stage.
+- Idea: With the action-count distance (turns included), one action closer
+  is worth 0.091 (scale 2) or 0.227 (scale 5), more than the forward cost
+  0.05; at N = 100 the shaping reaches the update (gamma^N = 0.37).
+- Result (both scales): No delivery in any training episode or evaluation.
+  A final evaluation of the final and best models on 20 episodes (seeds
+  10042-10061) gave 0 of 20 deliveries, reward -1.00, 100 steps. Requested
+  pickups in training: 27 of 2,000 episodes (1.4%, up to 5.2% between
+  50,000 and 75,000 steps, then 0%) for scale 2 and 8 of 2,000 (0.4%, 0%
+  after 25,000 steps) for scale 5. Training took 151 s and 150 s.
+- Shaping share of the return: scale 2, mean |G^F_t| 0.41 falling to 0.21
+  against mean |G^E_t| 0.68 then 0.37; end term gamma^T Phi(s_T) about -0.3
+  then -0.2. Scale 5, mean |G^F_t| 0.92 falling to 0.55 (larger than the
+  unshaped part, 0.37); end term about -0.8 then -0.5.
+- Per action (training episodes, undiscounted): mean shaping +0.0052
+  (scale 2) and +0.012 to +0.014 (scale 5), mean cost 0.020 (first 10% of
+  episodes) and 0.010 (last 10%, NOOP or turns only).
+- Observation: The policies became deterministic (entropy 0.00 after
+  100,000 steps for scale 2, 0.01 for scale 5) and stand still. Standing
+  still is paid by the shaping itself: with Phi <= 0 for an unloaded drone,
+  each step in place adds (gamma - 1) Phi = +0.01 c d-hat, which at scale 5
+  and d-hat above 0.2 exceeds the 0.01 action cost; the positive mean
+  shaping per action in the last 10% of episodes is this term. In the
+  discounted return it telescopes, but it also makes the -Phi(s_t) part of
+  every return larger, and the time-step baseline does not remove this
+  state-dependent part.
+- Verdict: failure (no delivery in training or evaluation) for both scales.
+- Next question: Does a state-value baseline remove the state-dependent
+  variance?
+
+## One drone, K = 1, N = 100, shaping 2, state-value baseline
+
+- Run: `runs/one-drone-reinforce-k1-n100-shaping2-value`; as the shaping 2
+  run above (K = 1, N = 100, `--normalize-obs`, `--shaping-scale 2`, cost
+  scale 1, 200,000 steps, seed 42, greedy evaluation) with
+  `--baseline value`: b(s_t) from an MLP (two hidden layers of 64 ReLU
+  units) fitted to G_t by mean squared error, one Adam step per episode with
+  the policy's learning rate, held constant in the policy loss (Sutton &
+  Barto 2018, section 13.4). The moving-average baseline remains the default
+  (`--baseline moving-average`). This was the last tuning step of the
+  one-drone stage.
+- Idea: A state-dependent baseline can absorb the -Phi(s_t) part of the
+  shaped returns that the time-step baseline leaves in.
+- Result: No delivery in any of the 2,000 training episodes or in any
+  evaluation; the final evaluation of the final and best models on 20
+  episodes (seeds 10042-10061) gave 0 of 20 deliveries, reward -1.00, 100
+  steps. Requested pickups in training: 9 of 2,000 episodes (0.4%; 2.4% in
+  the first 250 episodes, then 0-0.8%). Training took 152 s.
+- Shaping share of the return: mean |G^F_t| 0.35 then about 0.21, against
+  mean |G^E_t| 0.98 then 0.37; end term gamma^T Phi(s_T) -0.34 then about
+  -0.21. Per action: mean shaping +0.0044 to +0.0053, mean cost 0.030 (first
+  10% of episodes) and 0.010 (last 10%).
+- Observation: The policy became deterministic faster than with the
+  moving-average baseline (entropy 0.02 after 50,000 steps, against 0.41) and
+  stands still. Without a delivery in the data, the value network only
+  learns the returns of not delivering, so the baseline cannot reward the
+  rare approach toward a shelf.
+- Verdict: failure (no delivery in training or evaluation).
+
+## Final setting, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-k1-n100-shaping2` (seed 42, reused),
+  `runs/one-drone-reinforce-k1-n100-shaping2-seed43`,
+  `runs/one-drone-reinforce-k1-n100-shaping2-seed44`. One drone, K = 1,
+  N = 100, `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000
+  steps, moving-average baseline (the seed 42 config predates `--baseline`
+  and used the same default), greedy evaluation.
+- Question: Is the outcome of the final setting the same across seeds?
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061 for
+  every run (the checkpoint evaluations during training use seed + 10,000 as
+  before). A training episode counts as a requested pickup when the drone
+  carried a requested shelf at the end of any step.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries (2,000 episodes) | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 0 | 27 (1.35%) | 0.0003 | 151 s |
+| 43 | 0 / 0 | 0 | 36 (1.80%) | 0.0002 | 194 s |
+| 44 | 0 / 0 | 0 | 7 (0.35%) | 0.0002 | 196 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0 ± 0 | 1.17% ± 0.74 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. All three policies became deterministic and stand still,
+  as described for seed 42 above; requested pickups in the last 10% of
+  training episodes were 0%, 2% and 0%. Seeds 43 and 44 ran in parallel with
+  three other trainings, so their times are not comparable with seed 42.
+  The standard deviation is the sample standard deviation.
+- Verdict: failure for all three seeds (no delivery in training or
+  evaluation). The seed 42 result is not an outlier.
+
+## Rule-based reference policy
+
+- Runs: `runs/rule-one-drone-k1-n100`, `runs/rule-one-drone-k3-n500`,
+  `runs/rule-two-drones-k3-n500`; `rule_policy.py`, no training.
+- Policy: each drone goes to the nearest requested shelf that no drone
+  carries and picks it up, carries it to the nearest goal cell (the delivery
+  happens on arrival), then puts the delivered shelf down in the nearest
+  empty storage cell (not a highway, no stationary shelf), because a drone
+  must be empty to pick up the next request. Distances and paths come from
+  the same fewest-actions search as the shaping (forward moves, quarter
+  turns, layer changes; a loaded drone cannot enter a shelf cell at ground
+  level); among the actions that shorten the path by one, the cheapest is
+  taken. With two drones, decisions are made in drone order: a shelf, goal
+  or storage cell chosen by drone 1 is not chosen by drone 2, and a move of
+  drone 2 into drone 1's next cell, or a swap with drone 1, becomes NOOP.
+- Evaluation: same environment and episode statistics as the RL runs, cost
+  scale 1, no shaping, no observation change; 20 episodes, seeds
+  10042-10061. Reward is the environment reward. Steps per delivery count
+  from the episode start or the previous delivery.
+
+| Setting | Deliveries | Successful episodes | Steps to first delivery | Steps per delivery | Episode length | Reward (mean ± std) | Blocked moves per episode |
+|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 20 of 20 | 20 of 20 | 18.2 | 18.2 | 18.2 | 9.20 ± 0.22 | 0 |
+| 1 drone, K = 3, N = 500 | 60 of 60 | 20 of 20 | 18.2 | 26.6 | 79.7 | 26.47 ± 0.67 | 0 |
+| 2 drones, K = 3, N = 500 | 55 of 60 | 18 of 20 | 15.3 | 14.7 | 89.9 | 11.06 ± 44.85 | 49.2 |
+
+- Observation (two drones): the 18 successful episodes took 44.3 steps on
+  average with reward 25.99 ± 0.62. The other two (seeds 10046 and 10049)
+  are deadlocks: the drones meet head-on in adjacent cells on the same
+  layer, each heading for the other's cell. Drone 2 waits by the priority
+  rule, so drone 1's move is blocked on every remaining step (498 and 484
+  blocked moves; 0 and 1 deliveries; reward -129.6 and -117.1). The rule as
+  defined has no way out of this state; a sidestep or layer change for the
+  waiting drone would be a change to the policy.
+- Comparison: with one drone, K = 1, N = 100, the rule policy delivers in
+  every evaluation episode within about 18 steps; no RL run in this log
+  delivered in that setting (see the seed repetitions above).
+
+## Uniform random policy with and without action masking
+
+- Script: `random_policy.py`; results in `runs/random-policy/*.json`.
+- Question: How much does action masking alone change how often a delivery
+  happens by chance? This is the exploration that `train_reinforce.py
+  --action-mask` starts from (equal logits = uniform over valid actions).
+- Policy: off = uniform over all joint actions (7 per drone); on = uniform
+  over the joint actions that `CentralizedWarehouse.action_masks()` marks
+  valid (row-major product of the per-drone masks). Environment as for the RL
+  runs: cost scale 1, no shaping, no observation change. Episode i uses
+  reset seed 42 + i; actions come from a NumPy generator seeded with 42. The
+  earlier uniform-random numbers above used unrecorded seeds, so only the
+  rates are comparable, not individual episodes.
+- Budget: about 200,000 steps per setting, as before; K = 1, N = 100 also
+  with 20,000 episodes, because counts of 1-3 cannot separate the two.
+  Intervals are 95% Wilson intervals of the share of episodes with at least
+  one delivery; total deliveries count every delivery (they differ only when
+  an episode has more than one, which happened once: two drones, mask on).
+
+| Setting | Episodes | Mask | Episodes with ≥ 1 delivery | Total deliveries | Rate of episodes with ≥ 1 delivery (95% CI) | Requested pickup | Blocked moves per episode | Invalid actions drawn | Mean reward |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 2,000 | off | 1 | 1 | 0.05% (0.01-0.28) | 4.1% | 19.9 | 32.6% | -9.53 |
+| 1 drone, K = 1, N = 100 | 2,000 | on | 3 | 3 | 0.15% (0.05-0.44) | 5.0% | 0.0 | 0% | -4.09 |
+| 1 drone, K = 1, N = 100 | 20,000 | off | 11 | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | 32.6% | -9.52 |
+| 1 drone, K = 1, N = 100 | 20,000 | on | 28 | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | 0% | -4.07 |
+| 1 drone, K = 1, N = 200 | 1,000 | off | 3 | 3 | 0.30% (0.10-0.88) | 6.7% | 39.7 | 33.0% | -19.03 |
+| 1 drone, K = 1, N = 200 | 1,000 | on | 5 | 5 | 0.50% (0.21-1.17) | 8.4% | 0.0 | 0% | -8.20 |
+| 1 drone, K = 1, N = 500 | 400 | off | 4 | 4 | 1.00% (0.39-2.54) | 9.8% | 99.0 | 33.5% | -47.41 |
+| 1 drone, K = 1, N = 500 | 400 | on | 5 | 5 | 1.25% (0.54-2.89) | 11.5% | 0.0 | 0% | -20.59 |
+| 1 drone, K = 3, N = 500 | 400 | off | 6 | 6 | 1.50% (0.69-3.23) | 11.8% | 100.3 | 33.6% | -47.77 |
+| 1 drone, K = 3, N = 500 | 400 | on | 6 | 6 | 1.50% (0.69-3.23) | 10.2% | 0.0 | 0% | -20.61 |
+| 2 drones, K = 3, N = 500 | 400 | off | 12 | 12 | 3.00% (1.72-5.17) | 17.5% | 199.6 | 55.5% | -95.41 |
+| 2 drones, K = 3, N = 500 | 400 | on | 13 | 14 | 3.25% (1.91-5.48) | 22.0% | 1.8 | 0% | -41.76 |
+
+- Result: no episode with K = 3 reached all three deliveries; with K = 1 a
+  delivery episode is a success. The unmasked rates match the earlier
+  measurement (2 of 2,000, 3 of 1,000, 4 of 400, 4 of 400). With the same
+  budget the masked and unmasked intervals overlap in every setting. With
+  20,000 episodes (K = 1, N = 100) masking raises the delivery rate from
+  0.06% to 0.14% (11 vs 28; two-proportion z = 2.72, p = 0.006), about 2.5
+  times, which is still about one delivery per 700 episodes.
+- Observation: with one drone, masking removes every blocked move (the mask
+  covers all single-drone blocking causes); with two drones 1.8 per episode
+  remain, from drone-drone conflicts that the mask leaves to the
+  environment. About a third of uniform single-drone actions (55% of joint
+  two-drone actions) are invalid, so masking more than halves the costs (mean
+  reward -4.1 instead of -9.5 at N = 100).
+- Conclusion: masking makes random exploration cheaper and somewhat more
+  productive, but chance deliveries stay rare (well under 1% of episodes at
+  K = 1, N = 100), so on its own it is unlikely to give REINFORCE a learning
+  signal; it is a complement to shaping rather than a substitute.
+
+## Final setting with action masking, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-k1-n100-shaping2-mask-seed42`,
+  `-seed43`, `-seed44`. Same as the final setting above (one drone, K = 1,
+  N = 100, `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000
+  steps, moving-average baseline, greedy evaluation) plus `--action-mask`.
+- Question: Does masking alone let REINFORCE find a delivery in the final
+  setting? (Random policy: masking raises the chance delivery rate from
+  0.06% to 0.14% of episodes, see above.)
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061, with
+  the mask applied, as for the unmasked seeds.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries (2,000 episodes) | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 0 | 30 (1.50%) | 0.0051 | 334 s |
+| 43 | 0 / 0 | 0 | 10 (0.50%) | 0.0031 | 336 s |
+| 44 | 0 / 0 | 0 | 40 (2.00%) | 0.0000 | 327 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0 ± 0 | 1.33% ± 0.76 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. The policies became deterministic and stand still, as
+  without masking (unmasked: 1.17% ± 0.74 requested pickups). Requested
+  pickups were 5-5.5% of episodes in the first tenth of training and 0% in
+  the last tenth for all seeds. The three runs trained in parallel with each
+  other and with other jobs, so the times are not comparable with earlier
+  runs.
+- Verdict: failure for all three seeds (no delivery in training or
+  evaluation). Masking does not change the outcome of the final setting.
+
+## Smaller layout: random policy with and without masking
+
+- Layout: the warehouse can be made smaller with the constructor alone. Of
+  the layout arguments only `column_height` (shelves per storage column,
+  default 8) shrinks it: `shelf_rows` is already at its minimum of 1, and
+  `shelf_columns` must be odd and with 1 every storage cell becomes part of
+  the delivery queue (reset fails with no shelves). No change to `rware/`;
+  `train.make_env` passes `column_height` when a config sets it (older
+  configs build the same tiny layout), and `train_reinforce.py` and
+  `random_policy.py` gained `--column-height`.
+
+| `column_height` | Grid (rows x columns) | Shelves | Observation size |
+|---|---|---|---|
+| 8 (tiny, current) | 11 x 10 | 32 | 357 |
+| 4 | 7 x 10 | 16 | 213 |
+| 2 | 5 x 10 | 8 | 141 |
+
+- Measurement: as in the random-policy section above: one drone, K = 1,
+  N = 100, 2,000 episodes (about 200,000 steps), reset seeds 42 + i, action
+  seed 42; results in `runs/random-policy/ch*.json`. The current-layout rows
+  are repeated from above.
+
+| Layout | Mask | Episodes with ≥ 1 delivery | Total deliveries | Rate of episodes with ≥ 1 delivery (95% CI) | Requested pickup | Blocked moves per episode | Mean reward |
+|---|---|---|---|---|---|---|---|
+| `column_height` 8, 20,000 episodes | off | 11 | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | -9.52 |
+| `column_height` 8, 20,000 episodes | on | 28 | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | -4.07 |
+| `column_height` 4 | off | 5 | 5 | 0.25% (0.11-0.58) | 7.0% | 19.6 | -9.47 |
+| `column_height` 4 | on | 9 | 9 | 0.45% (0.24-0.85) | 9.6% | 0.0 | -4.15 |
+| `column_height` 2 | off | 6 | 6 | 0.30% (0.14-0.65) | 9.0% | 19.2 | -9.38 |
+| `column_height` 2 | on | 27 | 27 | 1.35% (0.93-1.96) | 12.7% | 0.0 | -4.17 |
+
+- Result: with masking, `column_height` 2 delivers in 1.35% of episodes,
+  about ten times the current layout (0.14%); the intervals do not overlap.
+  `column_height` 4 with masking (0.45%) is above the current layout's
+  20,000-episode interval but overlaps its 2,000-episode interval
+  (0.05-0.44%). Without masking the smaller layouts are also higher
+  (0.25-0.30% against 0.06%), but by less.
+- Decision: `column_height` 2 is clearly higher, so masked REINFORCE was
+  trained there (next section).
+
+## Smaller layout (`column_height` 2) with action masking, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-ch2-k1-n100-shaping2-mask-seed42`,
+  `-seed43`, `-seed44`. Final setting (one drone, K = 1, N = 100,
+  `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000 steps,
+  moving-average baseline, greedy evaluation) with `--action-mask` and
+  `--column-height 2`.
+- Question: With deliveries about ten times as frequent by chance, does
+  masked REINFORCE learn to deliver?
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061, mask
+  applied.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 12 of 2,005 | 204 (10.17%) | 0.0336 | 270 s |
+| 43 | 0 / 0 | 0 of 2,000 | 16 (0.80%) | 0.0326 | 271 s |
+| 44 | 0 / 0 | 1 of 2,000 | 16 (0.80%) | 0.0260 | 271 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0.22% ± 0.33 of episodes | 3.92% ± 5.41 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. Seed 42 delivered in 12 training episodes, the first in
+  episode 7, all in the first 30% of training (2.5%, 2.5%, 1.0% of episodes
+  per tenth, then 0); its requested pickups peaked at 28.9% of episodes in
+  the second tenth and fell to 3.5% in the last. Seed 44 delivered once
+  (episode 52), seed 43 never. Entropy fell to about 0.03 for all seeds.
+  The runs trained in parallel with each other and with other jobs.
+- Observation: the smaller layout raised requested pickups and gave seed 42
+  some deliveries early in training, but they did not grow: the policy
+  still settled on standing still before deliveries became frequent. The
+  training delivery rate of the first tenth (2.5% for seed 42) is close to
+  the masked random policy's 1.35%, and the policy left that regime within
+  a few hundred episodes.
+- Verdict: failure for all three seeds in evaluation (no delivery). A
+  smaller layout with masking is not enough for the current REINFORCE setup.
+
+## Template for the next run
+
+```text
+Run / output folder:
+Idea:
+Settings changed from the shared setup:
+Training steps and seed, evaluation policy:
+Evaluation results (deliveries, blocked moves, length, success, reward, training time):
+Observations and next question:
+```
