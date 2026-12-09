@@ -640,6 +640,110 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
 | Versions | Stable-Baselines3 2.7.1, PyTorch 2.8.0 | PyTorch 2.14.1 |
 | Same in both | demo layout, compass, uniform costs, no invalid-action penalty, request features, one drone, random starts, one request, K = 1, N = 500, 200,000 steps, evaluation every 5,000 steps on 5 greedy episodes from seed + 10,000, best model by mean evaluation reward; no shaping, no observation normalization, cost scale 1 | |
 
+## OSKAR's K = 3 setting: random and rule-based reference
+
+- Setting as `runs/one-drone-demo-request-features-k3-long` in
+  [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md) (the DQN run whose best model
+  completed all three deliveries in 20 of 20 fresh-seed episodes per initial
+  request box): `--layout demo`, `--action-mode compass`,
+  `--action-cost-mode uniform`, masking, `--request-features`, one drone,
+  random starts, one active request, K = 3, N = 500, 500,000 steps. OSKAR's
+  5×5 run is not pushed yet; the comparison will be repeated on it.
+- Random policy: `random_policy.py`, 2,000 episodes (about 1,000,000 steps),
+  reset seeds 42 + i, action seed 42; `runs/random-policy/demo-*-k3-*.json`.
+- Rule policy: `rule_policy.py --action-masking --request-boxes 1 2
+  --episodes 20 --seed 100000` (the episodes of `train.py evaluate
+  --request-boxes 1 2 --episodes 20 --seed 100000`; the option sets the first
+  request as the evaluation does); `runs/rule-demo-compass-uniform-k3-n500-boxes`.
+
+| Policy | Episodes | Episodes with ≥ 1 delivery | Episodes with all K = 3 deliveries | Deliveries per episode | Mean length | Blocked moves per episode | Mean reward |
+|---|---|---|---|---|---|---|---|
+| Random, mask off | 2,000 | 1,105 (55.2%, 95% CI 53.1-57.4) | 11 (0.55%, 0.31-0.98) | 0.65 | 499.6 | 156.6 | -41.27 |
+| Random, mask on | 2,000 | 1,418 (70.9%, 68.9-72.8) | 72 (3.60%, 2.87-4.51) | 0.98 | 496.4 | 0.0 | 4.86 |
+| Rule-based, box 1 / box 2 first | 20 / 20 | 20 / 20 | 20 / 20 | 3.0 | 25.9 | 0.0 | 29.74 |
+| DQN best model (OSKAR), box 1 / box 2 first | 20 / 20 | 20 / 20 | **20 / 20** | 3.0 | 25-28 (on the checkpoint seeds) | | |
+
+- Result: with masking a random policy delivers at least once in 71% of
+  episodes but completes all three deliveries in only 3.6%; without masking
+  0.55%. The DQN best model completes them in every evaluation episode
+  (95% CI of 40 of 40: 91-100%), at least 25 times the masked random rate and
+  as fast as the rule policy. The K = 3 completion rate, not "≥ 1 delivery",
+  separates learned behaviour from chance on this map.
+
+## OSKAR's K = 3 setting with REINFORCE: learning rate, entropy bonus, batch-mean baseline
+
+- Runs (seed 42, each adds one change to the previous one):
+  - A `runs/one-drone-reinforce-demo-k3-long-A-lr1e-4`: `--learning-rate
+    0.0001` (as DQN; earlier runs used 0.001);
+  - B `runs/one-drone-reinforce-demo-k3-long-B-lr1e-4-ent0.01`: A plus
+    `--entropy-coef 0.01`;
+  - C `runs/one-drone-reinforce-demo-k3-long-C-lr1e-4-ent0.01-batch8`: B plus
+    `--baseline batch-mean --batch-episodes 8`.
+- New options (`train_reinforce.py`): `--entropy-coef c` subtracts
+  c · Σ_t H(π(·|s_t)) from each episode's loss (default 0: no bonus).
+  `--batch-episodes n` collects n finished episodes per update and takes the
+  mean of their losses (default 1: one update per episode, as before).
+  `--baseline batch-mean` sets b_t to the mean of G_t over the batch's
+  episodes that reached step t (n ≥ 2). With the defaults, training output
+  and weights are identical to before (checked on three settings).
+- Settings otherwise: environment as in the previous section, 500,000 steps,
+  moving-average baseline in A and B, evaluation every 5,000 steps on 5
+  greedy episodes, best model by mean evaluation reward.
+- Evaluation as for DQN: `train_reinforce.py evaluate RUN --model best
+  --request-boxes 1 2 --episodes 20 --seed 100000` (greedy, mask applied;
+  `train.py evaluate` loads only DQN models). In addition, the final models
+  with `--policy sample` on the same seeds (the policy as it acts in
+  training), and for each episode the first box picked up.
+
+| Run | Greedy, best model: K = 3 box 1 / box 2 (of 20) | Greedy, best model: deliveries per episode, box 1 / box 2 | Best checkpoint | Sampled, final model: K = 3 box 1 / box 2 (of 20) | Sampled, final: deliveries per episode | Training: ≥ 1 delivery, whole run / last tenth | Training: K = 3, whole run / last tenth | Entropy, first / last tenth (max) | Time |
+|---|---|---|---|---|---|---|---|---|---|
+| A: lr 0.0001 | 0 / 0 | 0 / 0 | 5,000 steps | 6 / 2 | 1.50 / 1.20 | 77.8% / 89.0% | 24.7% / 28.4% | 0.91 / 1.06 (1.09) | 675 s |
+| B: A + entropy 0.01 | 0 / 0 | 1.0 / 0 | 135,000 steps | 8 / 9 | 2.05 / 2.15 | 78.3% / 95.3% | 24.0% / 35.8% | 1.15 / 1.31 (1.43) | 697 s |
+| C: B + batch-mean, 8 episodes | 0 / 0 | 0 / 0 | 5,000 steps | 9 / 7 | 2.20 / 1.80 | 50.7% / 89.2% | 8.2% / 33.3% | 1.04 / 1.37 (1.38) | 650 s |
+| Masked random policy | | | | | 0.98 | 70.9% | 3.6% | | |
+| DQN best model (OSKAR) | 20 / 20 | 3.0 / 3.0 | 390,000 steps | | | | | | |
+
+- Result (greedy, as evaluated for DQN): no run completed K = 3 in any of
+  the 40 episodes. Every checkpoint evaluation of every run had 0% success;
+  the highest mean was 0.6 deliveries (B at 135,000 steps). For A and C the
+  best model is the first checkpoint (all checkpoints scored about -5).
+- Result (training and sampled policy): the policy did learn. In the last
+  tenth of training, 28-36% of episodes completed all three deliveries,
+  8-10 times the masked random policy (3.6%), and 89-95% delivered at least
+  once (random: 71%). Sampled from the final models, 8 (A), 17 (B) and 16 (C)
+  of 40 evaluation episodes completed K = 3, but slowly: 309-332 steps on
+  average, against 25-28 for DQN and the rule policy.
+- Entropy: with learning rate 0.0001 the policy no longer collapses (most
+  earlier runs at 0.001 ended below 0.2); A stays at 0.9-1.1 per tenth. The
+  entropy bonus keeps it higher (B, C: about 1.3-1.4 in the second half).
+- Same box regardless of the request: mostly yes. Greedy final models of B
+  and C pick up box 1 first in 20 of 20 episodes for both initial requests
+  (A: box 1 in 12 and 14 of 20). Greedy best models: B box 1 first in 18 and
+  20 of 20, A and C pick up nothing or box 1. The greedy final models of A
+  and B then repeat TOGGLE_LOAD on a box cell (pick up, put down) until the
+  limit: 4,487-4,981 loads in 20 episodes of 500 steps (C: 1,631-2,130).
+  The sampled policies also ignore the request
+  for the first choice: box 1 first in 65-75% of episodes, with the same
+  split for both requests (A 15/5, B 13/7, C 14/6). The request flag and
+  offset are in the input but do not decide which box the policy goes to.
+- Effect of each change (one seed each, so a first indication only):
+  - lower learning rate (A): removes the entropy collapse and gives a
+    sampled policy far above chance, but its most probable action is a
+    loop;
+  - entropy bonus (B): more completions late in training (35.8% against
+    28.4%) and twice as many sampled completions (17 against 8 of 40); the
+    greedy best model delivers once when box 1 is requested;
+  - batch-mean baseline (C): slower start (no K = 3 completion before 60% of
+    training, since 8 episodes give one update), then similar to B (33.3% in
+    the last tenth, 16 of 40 sampled); no gain over B within 500,000 steps.
+- Verdict: failure against the DQN evaluation (0 of 40 for all runs). The
+  gap is between the sampled policy, which learned to deliver, and its
+  argmax, which does not: REINFORCE optimizes the stochastic policy, and here
+  its most probable action at each state is not a path to the requested box.
+  Next question: evaluate the sampled policy as the main measure, or find
+  why the greedy one loops (for example, which states make TOGGLE_LOAD the
+  most probable action).
+
 ## Template for the next run
 
 ```text
