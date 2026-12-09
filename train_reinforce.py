@@ -1,7 +1,12 @@
-"""Train and evaluate a centralized, unmasked REINFORCE policy on the drone warehouse.
+"""Train and evaluate a centralized REINFORCE policy on the drone warehouse.
 
 The environment, its wrappers, the evaluation episodes and the run folder layout
 are shared with ``train.py`` so that REINFORCE and DQN runs are comparable.
+
+With ``--action-mask`` the logits of joint actions that
+``CentralizedWarehouse.action_masks()`` marks invalid are set to -inf before
+sampling, and the same masks are used for log pi(a|s) and the entropy in the
+update. Without it (the default) the policy is unmasked, as in earlier runs.
 """
 
 import argparse
@@ -37,8 +42,19 @@ class PolicyNetwork(nn.Module):
         """Return the action logits; the softmax is applied by ``Categorical``."""
         return self.layers(observation)
 
-    def distribution(self, observation):
-        return torch.distributions.Categorical(logits=self(observation))
+    def distribution(self, observation, mask=None):
+        """Categorical policy; with a boolean ``mask``, invalid actions get logit -inf."""
+        return torch.distributions.Categorical(logits=masked_logits(self(observation), mask))
+
+
+def masked_logits(logits, mask):
+    """Set the logits where ``mask`` is False to -inf; ``mask=None`` leaves them unchanged."""
+    if mask is None:
+        return logits
+    mask = torch.as_tensor(mask, dtype=torch.bool)
+    if not bool(mask.any(dim=-1).all()):
+        raise ValueError("every action is masked in some state")
+    return logits.masked_fill(~mask, float("-inf"))
 
 
 class ValueNetwork(nn.Module):
@@ -88,14 +104,17 @@ class PolicyAgent:
     ``mode`` is ``"greedy"`` (most probable action) or ``"sample"`` (draw from the
     policy with a generator reseeded for every evaluation episode). The
     ``deterministic`` argument passed by ``run_episode`` is ignored: the mode is
-    fixed in the run configuration.
+    fixed in the run configuration. ``mask_fn``, if given, returns the action
+    mask of the environment's current state (``action_masks`` of
+    ``CentralizedWarehouse``); invalid actions then have probability 0.
     """
 
-    def __init__(self, policy, mode):
+    def __init__(self, policy, mode, mask_fn=None):
         if mode not in ("greedy", "sample"):
             raise ValueError(f"unknown evaluation policy {mode!r}")
         self.policy = policy
         self.mode = mode
+        self.mask_fn = mask_fn
         self.generator = torch.Generator()
 
     def reseed(self, seed):
@@ -103,7 +122,8 @@ class PolicyAgent:
 
     @torch.no_grad()
     def predict(self, observation, deterministic=True):
-        probabilities = self.policy.distribution(torch.as_tensor(observation)).probs
+        mask = None if self.mask_fn is None else self.mask_fn()
+        probabilities = self.policy.distribution(torch.as_tensor(observation), mask).probs
         if self.mode == "greedy":
             return int(torch.argmax(probabilities)), None
         return int(torch.multinomial(probabilities, 1, generator=self.generator)), None
@@ -144,9 +164,13 @@ class TimeStepBaseline:
         seen[:] = True
 
 
-def reinforce_loss(policy, observations, actions, returns, baseline, gamma):
-    """-sum_t gamma^t (G_t - b_t) log pi(a_t | s_t); G_t and b_t are constants."""
-    log_probabilities = policy.distribution(observations).log_prob(actions)
+def reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks=None):
+    """-sum_t gamma^t (G_t - b_t) log pi(a_t | s_t); G_t and b_t are constants.
+
+    ``masks`` (one boolean row per step, or None) are the action masks the
+    actions were sampled with; pi is then the masked policy.
+    """
+    log_probabilities = policy.distribution(observations, masks).log_prob(actions)
     discounts = torch.as_tensor(gamma ** np.arange(len(returns)), dtype=torch.float32)
     advantages = torch.as_tensor(returns - baseline, dtype=torch.float32)
     return -(discounts * advantages * log_probabilities).sum()
@@ -222,6 +246,10 @@ def parse_args():
     train.add_argument("--cost-scale", type=non_negative_float, default=1.0,
                        help="multiplier for action and blocked-move costs; "
                             "0 leaves only delivery rewards (default: 1)")
+    train.add_argument("--action-mask", action="store_true",
+                       help="sample only joint actions that action_masks() marks valid "
+                            "(logits of the others set to -inf) and use the same masks "
+                            "in the update; off by default")
     train.add_argument("--normalize-obs", action="store_true",
                        help="scale every observation entry to [0, 1] by its own bound")
     train.add_argument("--shaping-scale", type=non_negative_float, default=0.0,
@@ -277,7 +305,11 @@ def train(args):
         "cost_scale": args.cost_scale,
         "normalize_obs": args.normalize_obs,
         "shaping_scale": args.shaping_scale,
-        "action_masking": False,
+        "action_masking": args.action_mask,
+        "action_masking_description": (
+            "joint mask from CentralizedWarehouse.action_masks() (product of the per-drone "
+            "masks, row-major); invalid logits set to -inf for sampling, evaluation, "
+            "log pi and entropy" if args.action_mask else None),
         "algorithm": ("REINFORCE with time-step baseline (PyTorch)"
                       if args.baseline == "moving-average"
                       else "REINFORCE with state-value baseline (PyTorch)"),
@@ -299,7 +331,9 @@ def train(args):
     else:
         value_baseline = None
         baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
-    agent = PolicyAgent(policy, args.eval_policy)
+    get_masks = env.get_wrapper_attr("action_masks") if args.action_mask else None
+    agent = PolicyAgent(policy, args.eval_policy,
+                        eval_env.get_wrapper_attr("action_masks") if args.action_mask else None)
     writer = SummaryWriter(str(output_dir / "tensorboard"))
     episode_file = open(output_dir / "episodes.csv", "w", newline="", encoding="utf-8")
     eval_file = open(output_dir / "evaluations.csv", "w", newline="", encoding="utf-8")
@@ -342,13 +376,15 @@ def train(args):
         episodes = 0
         observation, _ = env.reset(seed=args.seed)
         while timesteps < args.total_timesteps:
-            observations, actions, rewards, shaping = [], [], [], []
+            observations, actions, masks, rewards, shaping = [], [], [], [], []
             start_potential = initial_potential(env)
             while True:
+                mask = None if get_masks is None else get_masks()
                 with torch.no_grad():
-                    action = int(policy.distribution(torch.as_tensor(observation)).sample())
+                    action = int(policy.distribution(torch.as_tensor(observation), mask).sample())
                 observations.append(observation)
                 actions.append(action)
+                masks.append(mask)
                 observation, reward, terminated, truncated, info = env.step(action)
                 rewards.append(reward)
                 shaping.append(step_shaping(info))
@@ -363,12 +399,13 @@ def train(args):
             returns = discounted_returns(rewards, config["gamma"])
             observation_batch = torch.as_tensor(np.asarray(observations))
             action_batch = torch.as_tensor(actions)
+            mask_batch = None if get_masks is None else torch.as_tensor(np.asarray(masks))
             if value_baseline is None:
                 baseline_values = baseline.values(len(returns))
             else:
                 baseline_values = value_baseline.values(observation_batch)
             loss = reinforce_loss(policy, observation_batch, action_batch, returns,
-                                  baseline_values, config["gamma"])
+                                  baseline_values, config["gamma"], mask_batch)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -379,7 +416,8 @@ def train(args):
                 value_loss = value_baseline.update(observation_batch, returns)
                 writer.add_scalar("train/value_loss", value_loss, timesteps)
             with torch.no_grad():
-                entropy = float(policy.distribution(observation_batch).entropy().mean())
+                entropy = float(policy.distribution(observation_batch, mask_batch)
+                                .entropy().mean())
 
             episodes += 1
             episode_return = float(sum(rewards))
@@ -423,8 +461,9 @@ def evaluate(args):
         raise ValueError("--delay must be non-negative")
     config = json.loads((args.run_dir / "config.json").read_text(encoding="utf-8"))
     mode = args.policy or config["eval_policy"]
-    agent = PolicyAgent(load_policy(args.run_dir / f"{args.model}_model.pt"), mode)
     env = make_env(config, render_mode="human" if args.render else None)
+    mask_fn = env.get_wrapper_attr("action_masks") if config.get("action_masking") else None
+    agent = PolicyAgent(load_policy(args.run_dir / f"{args.model}_model.pt"), mode, mask_fn)
     try:
         for i in range(args.episodes):
             print(f"Starting episode {i + 1} (seed {args.seed + i}, {mode} policy)", flush=True)

@@ -120,3 +120,118 @@ def test_value_baseline_option(tmp_path):
     with open(run_dir / "episodes.csv", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert all(row["value_loss"] not in ("", "nan") for row in rows)
+
+
+# --- action masking -------------------------------------------------------
+
+def _make_masked_env(drones):
+    from train import make_env
+    return make_env({"env_id": f"rware-tiny-{drones}ag-v2", "target_deliveries": 3,
+                     "max_steps": 200, "cost_scale": 1.0})
+
+
+@pytest.mark.parametrize("drones", [1, 2])
+def test_masked_sampling_only_picks_valid_actions(drones):
+    from train_reinforce import PolicyAgent
+    torch.manual_seed(0)
+    env = _make_masked_env(drones)
+    get_masks = env.get_wrapper_attr("action_masks")
+    action_count = int(env.action_space.n)
+    assert action_count == 7 ** drones
+    policy = PolicyNetwork(env.observation_space.shape[0], action_count)
+    observation, info = env.reset(seed=0)
+    invalid_states = 0
+    for _ in range(300):
+        mask = get_masks()
+        assert np.array_equal(mask, info["action_mask"])
+        invalid_states += int(not mask.all())
+        with torch.no_grad():
+            distribution = policy.distribution(torch.as_tensor(observation), mask)
+            action = int(distribution.sample())
+        assert mask[action]
+        assert float(distribution.probs[~torch.as_tensor(mask)].sum()) == 0.0
+        observation, _, terminated, truncated, info = env.step(action)
+        if terminated or truncated:
+            observation, info = env.reset()
+    assert invalid_states > 0  # the check above was exercised on states with invalid actions
+    # the greedy and sampling evaluation agents also respect the mask
+    for mode in ("greedy", "sample"):
+        agent = PolicyAgent(policy, mode, get_masks)
+        agent.reseed(0)
+        observation, _ = env.reset(seed=1)
+        for _ in range(50):
+            action, _ = agent.predict(observation)
+            assert get_masks()[action]
+            observation, *_ = env.step(action)
+    env.close()
+
+
+def test_joint_mask_is_row_major_product_of_drone_masks():
+    env = _make_masked_env(2)
+    env.reset(seed=3)
+    rng = np.random.default_rng(0)
+    for _ in range(100):
+        per_drone = env.unwrapped.get_action_masks()
+        joint = env.get_wrapper_attr("action_masks")()
+        for a0 in range(7):
+            for a1 in range(7):
+                assert joint[a0 * 7 + a1] == (per_drone[0][a0] and per_drone[1][a1])
+        env.step(int(rng.choice(np.flatnonzero(joint))))
+    env.close()
+
+
+def test_all_valid_mask_gives_same_log_prob_and_entropy_as_no_mask():
+    torch.manual_seed(0)
+    policy = PolicyNetwork(observation_size=5, action_count=49)
+    observations = torch.randn(6, 5)
+    actions = torch.tensor([0, 7, 13, 48, 21, 3])
+    all_valid = torch.ones(6, 49, dtype=torch.bool)
+    off = policy.distribution(observations)
+    on = policy.distribution(observations, all_valid)
+    assert torch.equal(on.log_prob(actions), off.log_prob(actions))
+    assert torch.equal(on.entropy(), off.entropy())
+    returns, baseline = np.linspace(-1, 2, 6), np.full(6, 0.3)
+    assert torch.equal(reinforce_loss(policy, observations, actions, returns, baseline, 0.9),
+                       reinforce_loss(policy, observations, actions, returns, baseline, 0.9,
+                                      all_valid))
+
+
+def test_masked_loss_renormalizes_over_valid_actions_with_finite_gradients():
+    torch.manual_seed(0)
+    policy = PolicyNetwork(observation_size=3, action_count=4)
+    observations = torch.randn(2, 3)
+    actions = torch.tensor([1, 3])
+    masks = torch.tensor([[True, True, False, False], [False, True, True, True]])
+    log_probs = policy.distribution(observations, masks).log_prob(actions)
+    logits = policy(observations)
+    expected = torch.stack([
+        logits[0, 1] - torch.logsumexp(logits[0, :2], 0),
+        logits[1, 3] - torch.logsumexp(logits[1, 1:], 0)])
+    assert torch.allclose(log_probs, expected)
+    entropy = policy.distribution(observations, masks).entropy()
+    assert torch.isfinite(entropy).all()
+    loss = reinforce_loss(policy, observations, actions, np.array([1.0, -1.0]),
+                          np.zeros(2), 0.99, masks) - entropy.sum()
+    loss.backward()
+    assert all(torch.isfinite(p.grad).all() for p in policy.parameters())
+    with pytest.raises(ValueError):
+        policy.distribution(observations, torch.zeros(2, 4, dtype=torch.bool))
+
+
+def test_action_mask_option(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "train_reinforce.py"
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(script), "train", "--output-dir", str(run_dir),
+         "--total-timesteps", "80", "--max-steps", "4", "--eval-freq", "40",
+         "--eval-episodes", "1", "--drones", "2", "--action-mask"],
+        check=True, capture_output=True, text=True,
+    )
+    settings = json.loads((run_dir / "config.json").read_text())
+    assert settings["action_masking"] is True
+    result = subprocess.run(
+        [sys.executable, str(script), "evaluate", str(run_dir), "--episodes", "1",
+         "--policy", "sample"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "Episode 1 (seed 100000)" in result.stdout

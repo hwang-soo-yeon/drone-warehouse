@@ -306,6 +306,124 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   rare approach toward a shelf.
 - Verdict: failure (no delivery in training or evaluation).
 
+## Final setting, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-k1-n100-shaping2` (seed 42, reused),
+  `runs/one-drone-reinforce-k1-n100-shaping2-seed43`,
+  `runs/one-drone-reinforce-k1-n100-shaping2-seed44`. One drone, K = 1,
+  N = 100, `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000
+  steps, moving-average baseline (the seed 42 config predates `--baseline`
+  and used the same default), greedy evaluation.
+- Question: Is the outcome of the final setting the same across seeds?
+- Evaluation: final and best models, 20 episodes on seeds 10042-10061 for
+  every run (the checkpoint evaluations during training use seed + 10,000 as
+  before). A training episode counts as a requested pickup when the drone
+  carried a requested shelf at the end of any step.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries (2,000 episodes) | Episodes with a requested pickup | Final entropy | Training time |
+|---|---|---|---|---|---|
+| 42 | 0 / 0 | 0 | 27 (1.35%) | 0.0003 | 151 s |
+| 43 | 0 / 0 | 0 | 36 (1.80%) | 0.0002 | 194 s |
+| 44 | 0 / 0 | 0 | 7 (0.35%) | 0.0002 | 196 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0 ± 0 | 1.17% ± 0.74 | | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move. All three policies became deterministic and stand still,
+  as described for seed 42 above; requested pickups in the last 10% of
+  training episodes were 0%, 2% and 0%. Seeds 43 and 44 ran in parallel with
+  three other trainings, so their times are not comparable with seed 42.
+  The standard deviation is the sample standard deviation.
+- Verdict: failure for all three seeds (no delivery in training or
+  evaluation). The seed 42 result is not an outlier.
+
+## Rule-based reference policy
+
+- Runs: `runs/rule-one-drone-k1-n100`, `runs/rule-one-drone-k3-n500`,
+  `runs/rule-two-drones-k3-n500`; `rule_policy.py`, no training.
+- Policy: each drone goes to the nearest requested shelf that no drone
+  carries and picks it up, carries it to the nearest goal cell (the delivery
+  happens on arrival), then puts the delivered shelf down in the nearest
+  empty storage cell (not a highway, no stationary shelf), because a drone
+  must be empty to pick up the next request. Distances and paths come from
+  the same fewest-actions search as the shaping (forward moves, quarter
+  turns, layer changes; a loaded drone cannot enter a shelf cell at ground
+  level); among the actions that shorten the path by one, the cheapest is
+  taken. With two drones, decisions are made in drone order: a shelf, goal
+  or storage cell chosen by drone 1 is not chosen by drone 2, and a move of
+  drone 2 into drone 1's next cell, or a swap with drone 1, becomes NOOP.
+- Evaluation: same environment and episode statistics as the RL runs, cost
+  scale 1, no shaping, no observation change; 20 episodes, seeds
+  10042-10061. Reward is the environment reward. Steps per delivery count
+  from the episode start or the previous delivery.
+
+| Setting | Deliveries | Successful episodes | Steps to first delivery | Steps per delivery | Episode length | Reward (mean ± std) | Blocked moves per episode |
+|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 20 of 20 | 20 of 20 | 18.2 | 18.2 | 18.2 | 9.20 ± 0.22 | 0 |
+| 1 drone, K = 3, N = 500 | 60 of 60 | 20 of 20 | 18.2 | 26.6 | 79.7 | 26.47 ± 0.67 | 0 |
+| 2 drones, K = 3, N = 500 | 55 of 60 | 18 of 20 | 15.3 | 14.7 | 89.9 | 11.06 ± 44.85 | 49.2 |
+
+- Observation (two drones): the 18 successful episodes took 44.3 steps on
+  average with reward 25.99 ± 0.62. The other two (seeds 10046 and 10049)
+  are deadlocks: the drones meet head-on in adjacent cells on the same
+  layer, each heading for the other's cell. Drone 2 waits by the priority
+  rule, so drone 1's move is blocked on every remaining step (498 and 484
+  blocked moves; 0 and 1 deliveries; reward -129.6 and -117.1). The rule as
+  defined has no way out of this state; a sidestep or layer change for the
+  waiting drone would be a change to the policy.
+- Comparison: with one drone, K = 1, N = 100, the rule policy delivers in
+  every evaluation episode within about 18 steps; no RL run in this log
+  delivered in that setting (see the seed repetitions above).
+
+## Uniform random policy with and without action masking
+
+- Script: `random_policy.py`; results in `runs/random-policy/*.json`.
+- Question: How much does action masking alone change how often a delivery
+  happens by chance? This is the exploration that `train_reinforce.py
+  --action-mask` starts from (equal logits = uniform over valid actions).
+- Policy: off = uniform over all joint actions (7 per drone); on = uniform
+  over the joint actions that `CentralizedWarehouse.action_masks()` marks
+  valid (row-major product of the per-drone masks). Environment as for the RL
+  runs: cost scale 1, no shaping, no observation change. Episode i uses
+  reset seed 42 + i; actions come from a NumPy generator seeded with 42. The
+  earlier uniform-random numbers above used unrecorded seeds, so only the
+  rates are comparable, not individual episodes.
+- Budget: about 200,000 steps per setting, as before; K = 1, N = 100 also
+  with 20,000 episodes, because counts of 1-3 cannot separate the two.
+  Intervals are 95% Wilson intervals.
+
+| Setting | Episodes | Mask | Episodes with a delivery | Rate (95% CI) | Requested pickup | Blocked moves per episode | Invalid actions drawn | Mean reward |
+|---|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 2,000 | off | 1 | 0.05% (0.01-0.28) | 4.1% | 19.9 | 32.6% | -9.53 |
+| 1 drone, K = 1, N = 100 | 2,000 | on | 3 | 0.15% (0.05-0.44) | 5.0% | 0.0 | 0% | -4.09 |
+| 1 drone, K = 1, N = 100 | 20,000 | off | 11 | 0.06% (0.03-0.10) | 4.3% | 19.8 | 32.6% | -9.52 |
+| 1 drone, K = 1, N = 100 | 20,000 | on | 28 | 0.14% (0.10-0.20) | 5.1% | 0.0 | 0% | -4.07 |
+| 1 drone, K = 1, N = 200 | 1,000 | off | 3 | 0.30% (0.10-0.88) | 6.7% | 39.7 | 33.0% | -19.03 |
+| 1 drone, K = 1, N = 200 | 1,000 | on | 5 | 0.50% (0.21-1.17) | 8.4% | 0.0 | 0% | -8.20 |
+| 1 drone, K = 1, N = 500 | 400 | off | 4 | 1.00% (0.39-2.54) | 9.8% | 99.0 | 33.5% | -47.41 |
+| 1 drone, K = 1, N = 500 | 400 | on | 5 | 1.25% (0.54-2.89) | 11.5% | 0.0 | 0% | -20.59 |
+| 1 drone, K = 3, N = 500 | 400 | off | 6 | 1.50% (0.69-3.23) | 11.8% | 100.3 | 33.6% | -47.77 |
+| 1 drone, K = 3, N = 500 | 400 | on | 6 | 1.50% (0.69-3.23) | 10.2% | 0.0 | 0% | -20.61 |
+| 2 drones, K = 3, N = 500 | 400 | off | 12 | 3.00% (1.72-5.17) | 17.5% | 199.6 | 55.5% | -95.41 |
+| 2 drones, K = 3, N = 500 | 400 | on | 13 (14 deliveries) | 3.25% (1.91-5.48) | 22.0% | 1.8 | 0% | -41.76 |
+
+- Result: no episode with K = 3 reached all three deliveries; with K = 1 a
+  delivery episode is a success. The unmasked rates match the earlier
+  measurement (2 of 2,000, 3 of 1,000, 4 of 400, 4 of 400). With the same
+  budget the masked and unmasked intervals overlap in every setting. With
+  20,000 episodes (K = 1, N = 100) masking raises the delivery rate from
+  0.06% to 0.14% (11 vs 28; two-proportion z = 2.72, p = 0.006), about 2.5
+  times, which is still about one delivery per 700 episodes.
+- Observation: with one drone, masking removes every blocked move (the mask
+  covers all single-drone blocking causes); with two drones 1.8 per episode
+  remain, from drone-drone conflicts that the mask leaves to the
+  environment. About a third of uniform single-drone actions (55% of joint
+  two-drone actions) are invalid, so masking more than halves the costs (mean
+  reward -4.1 instead of -9.5 at N = 100).
+- Conclusion: masking makes random exploration cheaper and somewhat more
+  productive, but chance deliveries stay rare (well under 1% of episodes at
+  K = 1, N = 100), so on its own it is unlikely to give REINFORCE a learning
+  signal; it is a complement to shaping rather than a substitute.
+
 ## Template for the next run
 
 ```text
