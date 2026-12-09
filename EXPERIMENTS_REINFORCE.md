@@ -934,6 +934,80 @@ including the one made after the last delivery, which is never served):
   deliveries per episode. Three deliveries in a row on this map are too rare
   by chance (1 in 2,000) to give REINFORCE a learning signal. Next: K = 1.
 
+## Barrier layout with REINFORCE, K = 1: setting B, 500,000 and 1,000,000 steps, seed 42
+
+- Runs: `runs/one-drone-reinforce-barrier-k1-500k-B-seed42` and
+  `runs/one-drone-reinforce-barrier-k1-1m-B-seed42`, environment
+  `runs/barrier-k1-env-args.txt`, training as setting B. Both were started
+  together. With one update per episode, the first 500,000 steps of the
+  1,000,000-step run are the 500,000-step run (episodes.csv identical
+  except for time over all 1,163 episodes of the shorter run), so the 1M
+  run is its continuation.
+- Why continue: at 500,000 steps the success rate was still rising over the
+  second half (+2.3 percentage points per 100 episodes, p = 0.04), though
+  the last 40% alone was flat (p = 0.65).
+- Evaluation and action measures as for K = 3 (boxes 1-6, 20 episodes each,
+  seed 100000; logs `runs/eval-barrier-k1-*-best-*.log`).
+
+| Model | Success, first request in row 0 (of 60) | Success, row 2 (of 60) | Success per box 1-6 | Mean length of successful episodes | Loaded ASCEND | Flyover steps | Crossings (episodes) | Successes with a crossing |
+|---|---|---|---|---|---|---|---|---|
+| 500k, best (445,000), sampled | 13 (21.7%) | 17 (28.3%) | 3 5 5 7 5 5 | 149-275 | 4,245 | 6,100 | 480 (115) | 26 |
+| 500k, best, greedy | **7** (11.7%) | 2 (3.3%) | 1 6 0 2 0 0 | 12-210 | 6,036 | 40 | 40 (40) | 7 |
+| 1M, best (755,000), sampled | 11 (18.3%) | 24 (40.0%) | 4 3 4 7 6 11 | 126-258 | 3,670 | 7,364 | 710 (114) | 29 |
+| 1M, best, greedy | 0 | 9 (15.0%) | 0 0 0 2 7 0 | 10-62 | 7,929 | 494 | 13 (11) | 0 |
+| Masked random policy (2,000 episodes) | 18.5% | 32.4% | | | | | | |
+| Rule-based | 100% | 100% | | 4.6-11.2 | | | | |
+
+Training (tenths, 1M run): success 8.9 15.7 17.4 29.7 30.5 24.6 26.3 27.1
+27.1 26.7%; mean length of successful episodes 125 → 156-211 steps; entropy
+1.30 → 1.49-1.51. Sampled checkpoint success 24-37% per tenth.
+
+- Result: the sampled policy is not better than the masked random policy.
+  At 500,000 steps: 30 of 120 (random 25.4%, p = 0.93). At 1,000,000: 35
+  of 120 (p = 0.34). Row 0: 11 of 60 against random 18.5%. Training
+  success has been flat at 25-30% since 40% of the run, which is the random
+  rate. Successful episodes got longer, not shorter.
+- ASCEND and flying over shelves: yes, but mostly undirected. The sampled
+  policies carry a shelf over row 2 in about 95% of episodes (114-115 of
+  120). Every row-0 success includes such a crossing (it is the only way
+  to the goal; 11-13 of 11-13 per model). Greedy, the 500,000-step model delivered a row-0 shelf in
+  7 of 60 episodes, each with a crossing. The 1M greedy model delivered
+  none; of its 55,693 actions, 13,173 are TOGGLE_LOAD and 27,117
+  ASCEND or DESCEND (going up and down in place).
+- The request does not decide where the drone goes: the distribution of
+  the first box picked up is about the same for every requested box (1M
+  sampled: box 6 or 4 first in 12-13 of 20 for every request).
+- Example for the presentation: the shortest successful row-0 episode of
+  the 500k best model, greedy (box 2 requested, seed 100006; full CSV
+  `runs/one-drone-reinforce-barrier-k1-500k-B-seed42/trace-top-row-best-greedy.csv`;
+  a 69-step sampled example of the 1M model is in that run's
+  `trace-top-row-best-sample.csv`). The goal is (1, 4); shelf 5 stands at
+  (1, 2).
+
+| Step | Action | x | y | z | Carrying | Above shelf |
+|---|---|---|---|---|---|---|
+| 0 | (start) | 1 | 1 | 0 | | |
+| 1 | NORTH | 1 | 0 | 0 | | |
+| 2 | TOGGLE_LOAD | 1 | 0 | 0 | 2 | |
+| 3 | TOGGLE_LOAD | 1 | 0 | 0 | | |
+| 4 | TOGGLE_LOAD | 1 | 0 | 0 | 2 | |
+| 5 | TOGGLE_LOAD | 1 | 0 | 0 | | |
+| 6 | TOGGLE_LOAD | 1 | 0 | 0 | 2 | |
+| 7 | ASCEND | 1 | 0 | 1 | 2 | |
+| 8 | SOUTH | 1 | 1 | 1 | 2 | |
+| 9 | SOUTH | 1 | 2 | 1 | 2 | 5 |
+| 10 | SOUTH | 1 | 3 | 1 | 2 | |
+| 11 | SOUTH | 1 | 4 | 1 | 2 | |
+| 12 | DESCEND | 1 | 4 | 0 | 2 | (delivered) |
+
+  The drone picks up shelf 2, puts it down and picks it up again twice
+  (steps 2-6, the TOGGLE_LOAD habit seen on the 3×3 map), then ascends,
+  flies over shelf 5 and descends onto the goal. The rule policy needs 8
+  steps for this trip.
+- Verdict: on this map REINFORCE (setting B) learns no more than masking
+  gives a random policy, at K = 1 as at K = 3. The flight over the shelf row
+  occurs, but by chance rather than as a learned plan.
+
 ## Template for the next run
 
 ```text
