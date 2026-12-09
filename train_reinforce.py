@@ -22,7 +22,9 @@ import torch
 from torch import nn
 from torch.utils.tensorboard import SummaryWriter
 
-from train import EVAL_KEYS, GAMMA, make_env, non_negative_float, positive_int, run_episode
+from train import (EVAL_KEYS, GAMMA, add_environment_arguments, check_environment_arguments,
+                   environment_config, eval_start_modes, evaluate_episodes, make_env,
+                   positive_int, run_episode)
 from training_wrappers import step_shaping
 
 
@@ -241,25 +243,12 @@ def parse_args():
     train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
                        help="evaluate with the most probable action or a sampled one "
                             "(default: greedy)")
-    train.add_argument("--drones", type=int, choices=(1, 2, 3), default=1,
-                       help="number of drones (default: 1)")
-    train.add_argument("--cost-scale", type=non_negative_float, default=1.0,
-                       help="multiplier for action and blocked-move costs; "
-                            "0 leaves only delivery rewards (default: 1)")
+    add_environment_arguments(train)
     train.add_argument("--action-mask", action="store_true",
                        help="sample only joint actions that action_masks() marks valid "
-                            "(logits of the others set to -inf) and use the same masks "
-                            "in the update; off by default")
-    train.add_argument("--normalize-obs", action="store_true",
-                       help="scale every observation entry to [0, 1] by its own bound")
-    train.add_argument("--shaping-scale", type=non_negative_float, default=0.0,
-                       help="potential-based shaping toward requested shelves and goals; "
-                            "0 disables it (default: 0)")
-    train.add_argument("--column-height", type=positive_int, default=None,
-                       help="shelves per storage column; a smaller value gives a smaller "
-                            "warehouse (default: the registered tiny layout, 8)")
-    train.add_argument("--target-deliveries", type=positive_int, default=3, help="K")
-    train.add_argument("--max-steps", type=positive_int, default=500, help="N")
+                            "(logits of the others set to -inf), use the same masks in the "
+                            "update, and disable the extra invalid-action penalty as the "
+                            "masked DQN does; off by default")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--eval-freq", type=positive_int, default=10_000)
     train.add_argument("--eval-episodes", type=positive_int, default=5)
@@ -267,28 +256,31 @@ def parse_args():
     evaluate = sub.add_parser("evaluate", help="run a saved policy")
     evaluate.add_argument("run_dir", type=Path, help="directory created by the train command")
     evaluate.add_argument("--model", choices=("best", "final"), default="final")
+    evaluate.add_argument("--start-mode", choices=("random", "easy", "adjacent", "two-step",
+                                                   "across-corridor"),
+                          help="override the start mode saved in the run configuration")
     evaluate.add_argument("--episodes", type=positive_int, default=5)
     evaluate.add_argument("--seed", type=int, default=100_000)
+    evaluate.add_argument("--request-boxes", type=positive_int, nargs="+",
+                          help="evaluate each box ID as the initial request on the same seeds")
     evaluate.add_argument("--policy", choices=("greedy", "sample"), default=None,
                           help="override the evaluation policy stored in config.json")
     evaluate.add_argument("--render", action="store_true", help="open the warehouse viewer")
     evaluate.add_argument("--delay", type=float, default=0.1, help="seconds between rendered steps")
     evaluate.add_argument("--trace", action="store_true", help="print every action instead of every 25 steps")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.command == "train":
+        check_environment_arguments(train, args)
+    return args
 
 
 def train(args):
     output_dir = args.output_dir or Path("runs") / datetime.now().strftime("reinforce-%Y%m%d-%H%M%S")
     output_dir.mkdir(parents=True, exist_ok=False)
     config = {
-        "env_id": f"rware-tiny-{args.drones}ag-v2",
-        "request_queue_size": 2,
-        "column_height": args.column_height,
-        "target_deliveries": args.target_deliveries,
-        "max_steps": args.max_steps,
+        **environment_config(args, args.action_mask),
         "seed": args.seed,
         "total_timesteps": args.total_timesteps,
-        "gamma": GAMMA,
         "learning_rate": args.learning_rate,
         "optimizer": "Adam",
         "hidden_size": 64,
@@ -304,12 +296,8 @@ def train(args):
         "eval_freq": args.eval_freq,
         "eval_episodes": args.eval_episodes,
         "eval_seed": args.seed + 10_000,
+        "eval_start_modes": eval_start_modes(args.start_mode),
         "eval_policy": args.eval_policy,
-        "reward_type": "INDIVIDUAL (summed for the team)",
-        "cost_scale": args.cost_scale,
-        "normalize_obs": args.normalize_obs,
-        "shaping_scale": args.shaping_scale,
-        "action_masking": args.action_mask,
         "action_masking_description": (
             "joint mask from CentralizedWarehouse.action_masks() (product of the per-drone "
             "masks, row-major); invalid logits set to -inf for sampling, evaluation, "
@@ -324,8 +312,11 @@ def train(args):
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    env = make_env(config)
-    eval_env = make_env(config)
+    # the mask is read from action_masks(), not appended to the observation
+    env = make_env(config, observe_action_mask=False)
+    eval_envs = {("evaluation" if mode == args.start_mode else f"evaluation_{mode}"):
+                 make_env({**config, "start_mode": mode}, observe_action_mask=False)
+                 for mode in config["eval_start_modes"]}
     policy = PolicyNetwork(env.observation_space.shape[0], int(env.action_space.n),
                            config["hidden_size"])
     optimizer = torch.optim.Adam(policy.parameters(), lr=args.learning_rate)
@@ -336,8 +327,10 @@ def train(args):
         value_baseline = None
         baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
     get_masks = env.get_wrapper_attr("action_masks") if args.action_mask else None
-    agent = PolicyAgent(policy, args.eval_policy,
-                        eval_env.get_wrapper_attr("action_masks") if args.action_mask else None)
+    agents = {prefix: PolicyAgent(policy, args.eval_policy,
+                                  eval_env.get_wrapper_attr("action_masks")
+                                  if args.action_mask else None)
+              for prefix, eval_env in eval_envs.items()}
     writer = SummaryWriter(str(output_dir / "tensorboard"))
     episode_file = open(output_dir / "episodes.csv", "w", newline="", encoding="utf-8")
     eval_file = open(output_dir / "evaluations.csv", "w", newline="", encoding="utf-8")
@@ -358,19 +351,24 @@ def train(args):
     def evaluate_now(timesteps, episodes_done):
         nonlocal best_reward
         policy.eval()
-        result = evaluate_policy(agent, eval_env, config["eval_seed"], args.eval_episodes)
+        results = {prefix: evaluate_policy(agents[prefix], eval_env, config["eval_seed"],
+                                           args.eval_episodes)
+                   for prefix, eval_env in eval_envs.items()}
         policy.train()
         seconds = time.perf_counter() - start
-        for key, value in result.items():
-            writer.add_scalar(f"evaluation/{key}", value, timesteps)
         writer.add_scalar("time/training_seconds", seconds, timesteps)
+        for prefix, result in results.items():
+            for key, value in result.items():
+                writer.add_scalar(f"{prefix}/{key}", value, timesteps)
+            label = "Evaluation" if prefix == "evaluation" else prefix
+            print(f"{label} at {timesteps} steps: reward={result['reward']:.2f}, "
+                  f"deliveries={result['deliveries']:.2f}, "
+                  f"blocked={result['blocked_moves']:.1f}, length={result['length']:.0f}, "
+                  f"success={result['success']:.0%}, time={seconds:.0f}s", flush=True)
+        result = results["evaluation"]
         eval_log.writerow((timesteps, episodes_done, *(result[k] for k in EVAL_KEYS),
                            round(seconds, 1)))
         eval_file.flush()
-        print(f"Evaluation at {timesteps} steps: reward={result['reward']:.2f}, "
-              f"deliveries={result['deliveries']:.2f}, "
-              f"blocked={result['blocked_moves']:.1f}, length={result['length']:.0f}, "
-              f"success={result['success']:.0%}, time={seconds:.0f}s", flush=True)
         if result["reward"] > best_reward:
             best_reward = result["reward"]
             save_policy(policy, output_dir / "best_model.pt", config, value_baseline)
@@ -457,24 +455,27 @@ def train(args):
         episode_file.close()
         eval_file.close()
         env.close()
-        eval_env.close()
+        for eval_env in eval_envs.values():
+            eval_env.close()
 
 
 def evaluate(args):
     if args.delay < 0:
         raise ValueError("--delay must be non-negative")
     config = json.loads((args.run_dir / "config.json").read_text(encoding="utf-8"))
+    if args.start_mode is not None:
+        config["start_mode"] = args.start_mode
+    if args.request_boxes and (config.get("start_mode", "random") != "random"
+                               or config.get("request_queue_size", 2) != 1):
+        raise SystemExit("--request-boxes requires random starts and one active request.")
     mode = args.policy or config["eval_policy"]
-    env = make_env(config, render_mode="human" if args.render else None)
+    env = make_env(config, render_mode="human" if args.render else None,
+                   observe_action_mask=False)
     mask_fn = env.get_wrapper_attr("action_masks") if config.get("action_masking") else None
     agent = PolicyAgent(load_policy(args.run_dir / f"{args.model}_model.pt"), mode, mask_fn)
+    print(f"Evaluating the {mode} policy", flush=True)
     try:
-        for i in range(args.episodes):
-            print(f"Starting episode {i + 1} (seed {args.seed + i}, {mode} policy)", flush=True)
-            agent.reseed(args.seed + i)
-            result = run_episode(agent, env, args.seed + i, args.render, args.delay,
-                                 log_every=1 if args.trace else 25)
-            print(f"Episode {i + 1} (seed {args.seed + i}): {result}", flush=True)
+        evaluate_episodes(lambda: agent, env, args, reseed=agent.reseed)
     finally:
         env.close()
 

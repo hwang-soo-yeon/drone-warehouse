@@ -4,8 +4,10 @@ Without ``--action-mask`` every joint action is drawn with equal probability;
 with it, the draw is uniform over the joint actions that
 ``CentralizedWarehouse.action_masks()`` marks valid, which is what a masked
 REINFORCE policy with equal logits samples. The environment and episode
-statistics are those of ``train.py`` (cost scale 1, no shaping, no observation
-change), so the numbers are comparable with the training runs.
+statistics are those of ``train.py``, with the same layout, action and cost
+options; as in masked training runs, ``--action-mask`` also turns off the
+environment's extra invalid-action penalty. Reward is the environment's own
+(no shaping).
 
 Episode i is reset with seed ``--seed + i``; actions come from a NumPy
 generator seeded with ``--seed``.
@@ -17,12 +19,12 @@ from pathlib import Path
 
 import numpy as np
 
-from train import make_env, positive_int
+from train import (add_environment_arguments, check_environment_arguments, environment_config,
+                   make_env, positive_int)
 
 
-def run(drones, target_deliveries, max_steps, episodes, seed, action_mask, column_height=None):
-    env = make_env({"env_id": f"rware-tiny-{drones}ag-v2", "target_deliveries": target_deliveries,
-                    "max_steps": max_steps, "cost_scale": 1.0, "column_height": column_height})
+def run(config, episodes, seed, action_mask):
+    env = make_env(config, observe_action_mask=False)
     get_masks = env.get_wrapper_attr("action_masks")
     action_count = int(env.action_space.n)
     rng = np.random.default_rng(seed)
@@ -83,26 +85,29 @@ def summarize(rows):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--drones", type=int, choices=(1, 2, 3), default=1)
-    parser.add_argument("--column-height", type=positive_int, default=None,
-                        help="shelves per storage column (default: the tiny layout, 8)")
-    parser.add_argument("--target-deliveries", type=positive_int, default=1, help="K")
-    parser.add_argument("--max-steps", type=positive_int, default=100, help="N")
+    add_environment_arguments(parser)
+    parser.set_defaults(target_deliveries=1, max_steps=100)
     parser.add_argument("--episodes", type=positive_int, default=2000)
     parser.add_argument("--seed", type=int, default=42, help="seed of the first episode")
     parser.add_argument("--action-mask", action="store_true",
                         help="draw uniformly from the valid joint actions only")
     parser.add_argument("--output", type=Path, default=None, help="write the summary JSON here")
-    return parser.parse_args()
+    args = parser.parse_args()
+    check_environment_arguments(parser, args)
+    return args
 
 
 def main():
     args = parse_args()
-    rows = run(args.drones, args.target_deliveries, args.max_steps, args.episodes, args.seed,
-               args.action_mask, args.column_height)
-    summary = {"drones": args.drones, "column_height": args.column_height or 8, "target_deliveries": args.target_deliveries,
+    config = environment_config(args, args.action_mask)
+    rows = run(config, args.episodes, args.seed, args.action_mask)
+    summary = {"drones": args.drones, "layout": args.layout,
+               "column_height": args.column_height or (8 if args.layout == "tiny" else None),
+               "action_mode": args.action_mode, "action_cost_mode": args.action_cost_mode,
+               "start_mode": args.start_mode, "target_deliveries": args.target_deliveries,
                "max_steps": args.max_steps, "seed": args.seed,
-               "action_mask": args.action_mask, **summarize(rows)}
+               "action_mask": args.action_mask, "cost_scale": args.cost_scale,
+               **summarize(rows)}
     text = json.dumps(summary, indent=2)
     print(text)
     if args.output:

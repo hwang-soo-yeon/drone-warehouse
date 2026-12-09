@@ -12,8 +12,10 @@ Each drone repeats three phases, chosen from what it carries:
 
 "Nearest" and every move follow the fewest-actions search used by the shaping
 wrapper (``training_wrappers.action_distances``): forward moves, quarter
-turns and layer changes, with the loaded-drone restriction on shelf cells.
-Of the actions that lower the distance by one, the cheapest is taken.
+turns and layer changes with rotation actions, or the four compass moves and
+layer changes with compass actions, with the loaded-drone restriction on
+shelf cells. Of the actions that lower the distance by one, the cheapest
+under the environment's cost mode is taken.
 
 With several drones, decisions are made in drone order. A target (shelf, goal
 or storage cell) taken by a lower-numbered drone is not chosen again; a drone
@@ -34,41 +36,61 @@ from pathlib import Path
 
 import numpy as np
 
-from rware.warehouse import _ACTION_COSTS, Action
-from train import make_env
-from training_wrappers import (_STEP, _TURN_LEFT, _TURN_RIGHT, action_distances,
-                               stationary_shelf_cells)
+from rware.warehouse import _ACTION_COSTS, Action, CompassAction
+from train import (add_environment_arguments, check_environment_arguments,
+                   environment_config, make_env)
+from training_wrappers import (_STEP, _TURN_LEFT, _TURN_RIGHT, COMPASS_MOVES, action_distances,
+                               is_compass, stationary_shelf_cells)
 
-MOVING = (Action.FORWARD, Action.ASCEND, Action.DESCEND)
+MOVING = (Action.FORWARD, Action.ASCEND, Action.DESCEND,
+          *COMPASS_MOVES, CompassAction.ASCEND, CompassAction.DESCEND)
+# Direction values in the environment: UP 0, DOWN 1, LEFT 2, RIGHT 3.
+_COMPASS_STEPS = {CompassAction.NORTH: _STEP[0], CompassAction.SOUTH: _STEP[1],
+                  CompassAction.WEST: _STEP[2], CompassAction.EAST: _STEP[3]}
 
 
-def successors(shelf_cells, loaded, state):
+def successors(shelf_cells, loaded, state, compass=False):
     """(action, next state) pairs for the transitions of ``action_distances``."""
     rows, cols = shelf_cells.shape
     x, y, z, d = state
-    result = [(Action.LEFT, (x, y, z, _TURN_LEFT[d])),
-              (Action.RIGHT, (x, y, z, _TURN_RIGHT[d]))]
-    dx, dy = _STEP[d]
-    nx, ny = x + dx, y + dy
-    if (0 <= nx < cols and 0 <= ny < rows
-            and not (loaded and z == 0 and shelf_cells[ny, nx])):
-        result.append((Action.FORWARD, (nx, ny, z, d)))
+    if compass:
+        actions, d = CompassAction, 0
+        moves = list(_COMPASS_STEPS.items())
+        result = []
+    else:
+        actions = Action
+        moves = [(Action.FORWARD, _STEP[d])]
+        result = [(Action.LEFT, (x, y, z, _TURN_LEFT[d])),
+                  (Action.RIGHT, (x, y, z, _TURN_RIGHT[d]))]
+    for action, (dx, dy) in moves:
+        nx, ny = x + dx, y + dy
+        if (0 <= nx < cols and 0 <= ny < rows
+                and not (loaded and z == 0 and shelf_cells[ny, nx])):
+            result.append((action, (nx, ny, z, d)))
     if not shelf_cells[y, x]:
-        result.append((Action.ASCEND if z == 0 else Action.DESCEND, (x, y, 1 - z, d)))
+        result.append((actions.ASCEND if z == 0 else actions.DESCEND, (x, y, 1 - z, d)))
     return result
 
 
-def first_action(shelf_cells, loaded, state, target):
-    """Cheapest first action of a fewest-actions path to ``target`` (x, y at ground level)."""
-    distance = action_distances(shelf_cells, loaded, state, {target})
+def first_action(shelf_cells, loaded, state, target, compass=False, costs=_ACTION_COSTS):
+    """Cheapest first action of a fewest-actions path to ``target`` (x, y at ground level).
+
+    ``costs`` maps rotation actions to their cost; a compass move costs as FORWARD.
+    """
+    noop = CompassAction.NOOP if compass else Action.NOOP
+    distance = action_distances(shelf_cells, loaded, state, {target}, compass)
     if distance is None:
-        return Action.NOOP, None
+        return noop, None
     if distance == 0:
-        return Action.NOOP, distance
+        return noop, distance
+
+    def cost(action):
+        return costs[Action.FORWARD if action in COMPASS_MOVES else Action[action.name]]
+
     best = None
-    for action, nxt in successors(shelf_cells, loaded, state):
-        if action_distances(shelf_cells, loaded, nxt, {target}) == distance - 1:
-            if best is None or _ACTION_COSTS[action] < _ACTION_COSTS[best]:
+    for action, nxt in successors(shelf_cells, loaded, state, compass):
+        if action_distances(shelf_cells, loaded, nxt, {target}, compass) == distance - 1:
+            if best is None or cost(action) < cost(best):
                 best = action
     return best, distance
 
@@ -78,6 +100,8 @@ class RulePolicy:
 
     def __init__(self, warehouse):
         self.warehouse = warehouse
+        self.compass = is_compass(warehouse)
+        self.actions = warehouse.action_type
 
     def _targets(self, agent, shelf_cells, claimed):
         """(phase, candidate cells) for one drone."""
@@ -106,31 +130,32 @@ class RulePolicy:
         claimed, actions, planned = set(), [], []
         for agent in agents:
             loaded = agent.carrying_shelf is not None
-            state = (agent.x, agent.y, agent.z, agent.dir.value)
+            state = (agent.x, agent.y, agent.z, 0 if self.compass else agent.dir.value)
             phase, cells = self._targets(agent, shelf_cells, claimed)
             options = []
             for cell in sorted(cells):
-                distance = action_distances(shelf_cells, loaded, state, {cell})
+                distance = action_distances(shelf_cells, loaded, state, {cell}, self.compass)
                 if distance is not None:
                     options.append((distance, cell))
-            action = Action.NOOP
+            action = self.actions.NOOP
             if options:
                 _, target = min(options)
                 claimed.add(target)
                 if (agent.x, agent.y, agent.z) == (*target, 0):
                     if phase in ("pickup", "drop"):
-                        action = Action.TOGGLE_LOAD
+                        action = self.actions.TOGGLE_LOAD
                 else:
-                    action, _ = first_action(shelf_cells, loaded, state, target)
+                    action, _ = first_action(shelf_cells, loaded, state, target, self.compass,
+                                             warehouse._action_costs)
             current = (agent.x, agent.y, agent.z)
             following = current
             if action in MOVING:
-                nxt = dict(successors(shelf_cells, loaded, state))[action]
+                nxt = dict(successors(shelf_cells, loaded, state, self.compass))[action]
                 following = nxt[:3]
                 swap = any(other == following and nxt_other == current
                            for other, nxt_other in planned)
                 if swap or any(nxt_other == following for _, nxt_other in planned):
-                    action, following = Action.NOOP, current
+                    action, following = self.actions.NOOP, current
             planned.append((current, following))
             actions.append(action)
         return tuple(a.value for a in actions)
@@ -144,15 +169,20 @@ def joint_action(actions, action_count=len(Action)):
     return index
 
 
-def run_episode(env, seed):
+def run_episode(env, seed, check_mask=False):
     """Run one episode with the rule policy; return the same totals as train.run_episode
-    plus the step of every delivery."""
+    plus the step of every delivery. With ``check_mask`` every joint action must be
+    valid under ``action_masks()``."""
     env.reset(seed=seed)
     warehouse = env.unwrapped
     policy = RulePolicy(warehouse)
+    get_masks = env.get_wrapper_attr("action_masks")
     steps, delivered, delivery_steps = 0, 0, []
     while True:
-        _, _, terminated, truncated, info = env.step(joint_action(policy.act()))
+        action = joint_action(policy.act(), len(warehouse.action_type))
+        if check_mask and not get_masks()[action]:
+            raise RuntimeError(f"rule policy chose a masked action at step {steps + 1}")
+        _, _, terminated, truncated, info = env.step(action)
         steps += 1
         if warehouse.deliveries_completed > delivered:
             delivery_steps += [steps] * (warehouse.deliveries_completed - delivered)
@@ -198,26 +228,23 @@ def positive_int(value):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--drones", type=int, choices=(1, 2, 3), default=1)
-    parser.add_argument("--target-deliveries", type=positive_int, default=3, help="K")
-    parser.add_argument("--max-steps", type=positive_int, default=500, help="N")
+    add_environment_arguments(parser)
+    parser.add_argument("--action-masking", action="store_true",
+                        help="run the environment as masked training runs do (no extra "
+                             "invalid-action penalty) and check that every action is valid")
     parser.add_argument("--episodes", type=positive_int, default=20)
     parser.add_argument("--seed", type=int, default=10_042, help="seed of the first episode")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="write config.json and episodes.csv here")
-    return parser.parse_args()
+    args = parser.parse_args()
+    check_environment_arguments(parser, args)
+    return args
 
 
 def main():
     args = parse_args()
     config = {
-        "env_id": f"rware-tiny-{args.drones}ag-v2",
-        "request_queue_size": 2,
-        "target_deliveries": args.target_deliveries,
-        "max_steps": args.max_steps,
-        "cost_scale": 1.0,
-        "normalize_obs": False,
-        "shaping_scale": 0.0,
+        **environment_config(args, args.action_masking),
         "episodes": args.episodes,
         "eval_seed": args.seed,
         "reward_type": "INDIVIDUAL (summed for the team)",
@@ -227,7 +254,8 @@ def main():
     }
     env = make_env(config)
     try:
-        results = [run_episode(env, args.seed + i) for i in range(args.episodes)]
+        results = [run_episode(env, args.seed + i, args.action_masking)
+                   for i in range(args.episodes)]
     finally:
         env.close()
     for i, result in enumerate(results):
