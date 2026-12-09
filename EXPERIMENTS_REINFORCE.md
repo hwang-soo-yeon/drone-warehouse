@@ -970,7 +970,7 @@ Training (tenths, 1M run): success 8.9 15.7 17.4 29.7 30.5 24.6 26.3 27.1
 - ASCEND and flying over shelves: yes, but mostly undirected. The sampled
   policies carry a shelf over row 2 in about 95% of episodes (114-115 of
   120). Every row-0 success includes such a crossing (it is the only way
-  to the goal; 11-13 of 11-13 per model). Greedy, the 500,000-step model delivered a row-0 shelf in
+  to the goal: 13 of 13 at 500k, 11 of 11 at 1M). Greedy, the 500,000-step model delivered a row-0 shelf in
   7 of 60 episodes, each with a crossing. The 1M greedy model delivered
   none; of its 55,693 actions, 13,173 are TOGGLE_LOAD and 27,117
   ASCEND or DESCEND (going up and down in place).
