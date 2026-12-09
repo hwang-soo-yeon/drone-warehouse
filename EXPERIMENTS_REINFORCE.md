@@ -1008,6 +1008,107 @@ Training (tenths, 1M run): success 8.9 15.7 17.4 29.7 30.5 24.6 26.3 27.1
   gives a random policy, at K = 1 as at K = 3. The flight over the shelf row
   occurs, but by chance rather than as a learned plan.
 
+## Why REINFORCE failed on the 3×3 map: implementation check and setting
+
+OSKAR pointed out that on a map as simple as 3×3, ignoring the request and
+a greedy success of 0 more likely mean an implementation or setting problem
+than a limit of REINFORCE. Steps of the check:
+
+1. **Implementation (CartPole-v1).** `checks/cartpole_reinforce.py` runs the
+   same `PolicyNetwork`, sampling call, `discounted_returns`, baselines,
+   `episode_loss` and update order on CartPole-v1. With the defaults
+   (learning rate 0.001, moving-average baseline, one update per episode)
+   the mean return over 100 episodes passed 450 after 394, 403 and 395
+   episodes (seeds 42, 43, 44) and stayed near 500. Without the γ^t
+   factor in the loss: 294-347 episodes. With learning rate 0.0001 and
+   entropy 0.01 (setting B), it did not reach 450 within 2,000 episodes
+   (best 376-392). No bug in the REINFORCE code.
+2. **Inputs, no training (`checks/request_input_check.py`).** Same seed,
+   request box 1 or 2: the start position is the same, and the
+   observation differs in three entries: both shelves' request flags (by
+   1) and the request offset dx (by 1). So the request reaches the policy.
+   Without `--normalize-obs`, which these runs left off as the DQN does,
+   the elapsed-step counter enters as 0-500 (mean about 220). Its share of
+   the first layer (mean |x| times weight-column norm) is 165-200, against
+   0.1-0.45 for the request entries. The first-layer weight columns had a
+   norm of about 0.7 for every input, the level at initialization (about
+   0.75), so the first layer had barely changed. Changing only the request
+   moved the best models' action distribution by a KL of 0.0001-0.0003 at
+   the start state and 0.00004-0.001 along trajectories (0.4-1.8% of the
+   probability mass).
+3. **Setting against DQN.**
+
+| | DQN (OSKAR, 3×3 K = 3) | REINFORCE (setting B) |
+|---|---|---|
+| γ | 0.99 | 0.99 |
+| Network | MLP 38-64-64-8, ReLU (SB3 default) | MLP 38-64-64-8, ReLU, softmax (same) |
+| Observation | raw (no normalization) | raw (same) |
+| Optimizer | Adam 0.0001, gradient clipping 10 | Adam 0.0001, no clipping |
+| Updates in 500,000 steps | about 125,000 (every 4 steps, batches of 32) | 1,068 (one per episode) |
+| Uses of each transition | about 8 (replay buffer) | 1 |
+| Loss | Huber TD error | -Σ_t γ^t (G_t - b_t) log π, summed over steps |
+
+   REINFORCE made about 117 times fewer updates, and the γ^t factor gives
+   steps after t = 300 less than 5% weight.
+4. **Easiest version: 3×3, K = 1, request fixed to box 1** (new
+   `--request-box`), 200,000 steps, seed 42, greedy evaluation on box 1:
+
+| Variant | Best model, greedy | Final model, greedy | End of training |
+|---|---|---|---|
+| a: setting B | 20 / 20 | 0 / 20 | sampled 81-90% success, entropy 1.35; holding the shelf, the argmax is TOGGLE_LOAD (p = 0.24), so it drops it again |
+| b: learning rate 0.001 | 20 / 20 | 0 / 20 | learned the 6-step path, collapsed at 181,000 steps to TOGGLE_LOAD with probability 1.0; entropy 0, no recovery |
+| c: 0.001, entropy 0.01, normalized advantages, no γ^t | 20 / 20 | 0 / 20 | slow and unstable (43% in the last tenth) |
+| d: c + `--normalize-obs` | 20 / 20 | **20 / 20** | 99-100% from the first tenth, 6.2 steps; greedy 100% at 32 of 40 checkpoints |
+
+5. **3×3, K = 3 again (seed 42, 500,000 steps), greedy evaluation as for
+   DQN** (`--request-boxes 1 2 --episodes 20 --seed 100000`). New options:
+   `--normalize-advantages` standardizes G_t - b_t over each update batch;
+   `--no-discount-weight` drops γ^t from the loss (defaults unchanged:
+   identical CSVs and weights).
+
+| Run | Learning rate | Entropy | Normalized advantages | Normalized observation | γ^t in loss | Greedy K = 3, box 1 / box 2 (best; final) | Greedy length | First pickup is the requested box (greedy) | Training K = 3, last tenth |
+|---|---|---|---|---|---|---|---|---|---|
+| 5a `runs/rf-3x3-k3-5a-lr1e-3-ent-normadv` | 0.001 | 0.01 | yes | no | yes | 0 / 0; 0 / 0 | | 24 of 40 | 14.7% |
+| B + normalized obs `runs/rf-3x3-k3-B-normobs` | 0.0001 | 0.01 | no | yes | yes | 0 / 0; 0 / 0 | | | 20.4% |
+| lr + normalized obs `runs/rf-3x3-k3-lr1e-3-normobs` | 0.001 | 0 | no | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5b `runs/rf-3x3-k3-5b-normobs` (seed 42) | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5b, seed 43 `runs/rf-3x3-k3-5b-normobs-seed43` | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 97.1% |
+| 5b, seed 44 `runs/rf-3x3-k3-5b-normobs-seed44` | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5c `runs/rf-3x3-k3-5c-normobs-nodw` | 0.001 | 0.01 | yes | yes | no | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| DQN best model (OSKAR) | | | | | | 20 / 20 | 25-28 | | |
+| Rule-based | | | | | | 20 / 20 | 25.9 | | |
+
+- Result: with normalized observations and learning rate 0.001, REINFORCE
+  solves the 3×3 K = 3 task as DQN does: greedy 40 of 40 for both best and
+  final models, on three seeds, about 26 steps (the rule policy's 25.9),
+  and the first box picked up is always the requested one (all 60
+  pickups per initial request are requested boxes for seed 42). Training
+  completes K = 3 in 69-89% of the episodes of the first tenth and in
+  97-100% from the second tenth on (by about 50,000 steps); entropy falls to
+  0.01-0.06. The sampled policy also succeeds in 40 of 40 (33-46 steps).
+- Both changes are needed. Learning rate 0.001 without normalization (5a)
+  fails; normalization with learning rate 0.0001 (B) fails (entropy stays
+  at 1.52, the policy hardly moves in 1,030 updates). Entropy bonus and
+  normalized advantages are not needed here (the run without both
+  succeeds too), and dropping γ^t makes no difference (5c).
+- Cause: not a code bug. The raw observation includes counters up to 500
+  next to 0/1 flags. With one update per episode (about 1,000 in 500,000
+  steps) a policy gradient does not learn to use the small inputs; DQN,
+  with about 125,000 updates on replayed data, does. Normalizing every
+  entry to [-1, 1] (the existing `--normalize-obs`, used in all tiny-map
+  runs before the merge) removes this.
+- Earlier results affected: every REINFORCE run since the merge with
+  OSKAR's branch, where `--normalize-obs` was switched off to match the DQN
+  settings: "OSKAR's demo setting with REINFORCE" (K = 1, seeds 42-44),
+  the K = 3 runs A, B and C, setting B for 1,000,000 steps (seeds 42-44),
+  and both barrier-layout runs (K = 3 and K = 1). Their conclusions
+  ("greedy fails", "the request does not decide the first pickup",
+  "no better than random on the barrier map") describe that setting, not
+  REINFORCE. Not affected: the tiny-map runs before the merge (normalized
+  observations, learning rate 0.001), and the random and rule-based
+  references. Next: rerun the barrier layout with normalized observations
+  and learning rate 0.001.
+
 ## Template for the next run
 
 ```text
