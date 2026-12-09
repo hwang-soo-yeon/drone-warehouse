@@ -92,7 +92,7 @@ def main():
     axes[1].set_xlabel("Environment steps")
     axes[1].xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
         lambda value, _: f"{value / 1000:.0f}k"))
-    fig.suptitle(f"{args.title}: REINFORCE vs DQN (thin lines: seeds 42, 43, 44)",
+    fig.suptitle(f"{args.title}: REINFORCE vs DQN\nThin lines: seeds 42, 43, 44; thick lines: their mean",
                  x=0.01, ha="left", fontsize=12)
     fig.tight_layout()
     args.output.parent.mkdir(parents=True, exist_ok=True)

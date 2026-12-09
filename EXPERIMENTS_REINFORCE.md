@@ -1157,6 +1157,200 @@ than a limit of REINFORCE. Steps of the check:
   learning rate 0.001 did. Greedy checkpoints at 100%: REINFORCE 64, 46 and
   19 of 100; DQN 22, 30 and 0 of 100.
 
+## OSKAR's barrier layout (`--layout barrier`, rear requests): settings and references
+
+- Our barrier runs above used `--layout-string "XXX\n...\nXXX\n...\n.g."`
+  (six boxes, any box requestable). OSKAR's pushed layout differs, so the
+  REINFORCE runs below use his settings, taken from his `config.json` and
+  EXPERIMENTS_DQN.md ("Longer barrier run"):
+
+| | Ours (before) | OSKAR's (used below) |
+|---|---|---|
+| Map | `XXX / ... / XXX / ... / .g.`, 6 boxes | `X.X / ... / XXX / ... / .g.`, 5 boxes (`--layout barrier`) |
+| Requests | any box | `--request-pool 1 2`: only the two rear boxes, the next request is the other rear box |
+| Drones, K, N | 1, 3, 500 | 1, 3, 500 |
+| Starts, actions, costs | random, compass, uniform | same |
+| Masking, request features | on, on | on, on (`--task-target-features` off) |
+| DQN training | | 1,000,000 steps, exploration fraction 0.02, seed 42 |
+
+- Evaluation: requesting a box outside the pool raises an error, so the
+  evaluation uses boxes 1 and 2 only (`--request-boxes 1 2 --episodes 20
+  --seed 100000`, greedy), not boxes 1-6. Both boxes are in the top row.
+- References, 2,000 episodes for random (seed 42), 40 for the rule policy
+  (boxes 1 and 2, 20 each):
+
+| Policy | K = 1 success | K = 3 success | Length of successes |
+|---|---|---|---|
+| Random, no mask | 16.4% | 0 of 2,000 | |
+| Random, masked | 23.3% | 0 of 2,000 | |
+| Rule-based | 40 / 40 | 40 / 40 | 11.1 (K = 1), 47.1 (K = 3) |
+| Rule-based, `--ground-only` | 0 / 40 | 0 / 40 | |
+
+  With boxes in all of row 2, a drone that never flies cannot deliver: every
+  success needs to carry a box over the middle row.
+
+## OSKAR's barrier layout with REINFORCE, K = 1: which setting
+
+- 500,000 steps, seed 42, all with normalized observations; greedy
+  evaluation of best and final models on boxes 1 and 2 (20 episodes each).
+  Run folders `runs/rf-oskar-barrier-k1-v{1..7}-*`.
+
+| Variant | Learning rate | Entropy | Normalized advantages | Episodes per update | Best, box 1 / box 2 | Final, box 1 / box 2 | Best checkpoint | Checkpoints at 100% |
+|---|---|---|---|---|---|---|---|---|
+| v1 | 0.001 | 0 | no | 1 | **20 / 20** (11.1 steps) | 0 / 20 | 325,000 | 29 of 100 |
+| v2 (discarded setting) | 0.001 | 0 | yes | 1 | 0 / 0 | 0 / 0 | | 0 |
+| v3 (discarded setting) | 0.001 | 0.001 | yes | 1 | 0 / 0 | 0 / 0 | | 0 |
+| v4 | 0.001 | 0.01 | no | 1 | 20 / 20 (58.5 steps) | 0 / 0 | 430,000 | 1 |
+| v5 | 0.0003 | 0 | no | 1 | 0 / 0 | 0 / 0 | | 0 |
+| v6 | 0.001 | 0 | yes | 8 | 20 / 0 | 0 / 0 | 390,000 | 0 |
+| v7 | 0.001 | 0.01 | yes | 8 | 0 / 14 | 0 / 0 | 445,000 | 0 |
+
+- v2 and v3 deliver only by chance in training (228 of 1,146 and 106 of 1,072
+  episodes, 20% and 10%, against 23% for the masked random policy) and never in greedy evaluation; v2's entropy stays at 1.40-1.53
+  per tenth (uniform over the valid actions), v3's dips to 0.73 and returns
+  to 1.43. With one episode per update, `--normalize-advantages`
+  gives every episode mean advantage 0, and on this map, where almost all
+  early episodes fail with the same return, nothing is left to learn from.
+  This is why the option is marked as a discarded setting everywhere.
+  With 8 episodes per update (v6, v7) it standardizes across episodes and
+  learns something, but no checkpoint reaches 5 of 5 and the best models
+  succeed for one of the two boxes only.
+- Learning rate 0.0003 does not learn in 500,000 steps; the entropy bonus
+  (v4) gives longer paths and does not prevent the late collapse.
+- v1 is the setting kept: the same as the final 3×3 setting (learning rate
+  0.001, normalized observations, no entropy bonus, no advantage
+  normalization).
+
+## OSKAR's barrier layout with REINFORCE, K = 3: final setting, seeds 42, 43, 44
+
+```sh
+.venv/Scripts/python.exe train_reinforce.py train --layout barrier --request-pool 1 2 \
+  --action-mode compass --action-cost-mode uniform --action-mask --request-features \
+  --drones 1 --start-mode random --target-deliveries 3 --max-steps 500 \
+  --normalize-obs --learning-rate 0.001 --total-timesteps 1000000 --seed 42 \
+  --eval-freq 5000 --eval-episodes 5 --output-dir runs/rf-oskar-barrier-k3-lr-normobs-seed42
+```
+
+- Greedy, boxes 1 and 2, 20 episodes each (`--seed 100000`):
+
+| Seed | Best, box 1 / box 2 | Best, length | Final, box 1 / box 2 | Final, length | Best checkpoint | Checkpoints at 100% |
+|---|---|---|---|---|---|---|
+| 42 | 20 / 20 | 49.0 | 0 / 0 | | 680,000 | 14 of 200 |
+| 43 | 20 / 20 | 47.0 | 20 / 20 | 47.0 | 645,000 | 71 of 200 |
+| 44 | 20 / 20 | 49.0 | 20 / 20 | 49.0 | 735,000 | 55 of 200 |
+| Rule-based | 20 / 20 | 47.1 | | | | |
+
+- Training completes K = 3 in 24-59% of the episodes of the first tenth and
+  in 99.5-100% from the second tenth on (seed 42 until its collapse: 36% in
+  the last tenth); entropy falls from 1.2-1.4 to 0.03-0.06. Seed 42's last
+  successful training episode ends at 761,189 steps: it collapses to an east-west loop
+  on the ground (final model: 500 steps of WEST/EAST, no pickup) and does
+  not recover, as the 3×3 seed 44 and the K = 1 run v1 did.
+- Behaviour of the best models (greedy, 40 episodes per seed): all 60
+  pickups per box are the requested box, the first pickup is always the
+  requested one, and every success crosses the middle row with the box: 3
+  loaded crossings from the rear rows to the goal side per episode, 5 loaded
+  ASCEND actions per episode (3 towards the goal, 2 to return a delivered
+  box), and 100-120 steps flying over row 2 per 20 episodes. Requests are
+  always in row 0 (the pool has only rear boxes), so there is no other row to
+  compare.
+- Seed 43 is as short as the rule policy (46.9 / 47.2 against 47.1).
+- Trace of one greedy success near the mean length (seed 43 best model,
+  box 1, seed 100002, 47 steps = mean 47.0;
+  `runs/rf-oskar-barrier-k3-lr-normobs-seed43/trace-best-greedy-mean.csv`).
+  x is the column (0-2), y the row (0 = rear, 4 = goal row, goal at (1, 4)),
+  z the height:
+
+| Steps | Actions | Position (x, y, z) | Carrying | Request |
+|---|---|---|---|---|
+| 1-3 | NORTH ×3 | (0, 3, 0) → (0, 0, 0) | | 1 |
+| 4 | TOGGLE_LOAD | (0, 0, 0) | 1 | 1 |
+| 5-6 | SOUTH, ASCEND | (0, 1, 1) | 1 | 1 |
+| 7-9 | SOUTH ×3 (over box 3 at step 7) | (0, 4, 1) | 1 | 1 |
+| 10-11 | DESCEND, EAST: delivery 1 | (1, 4, 0) | 1 | 2 |
+| 12-17 | NORTH, ASCEND, NORTH ×3 (over box 4), DESCEND | (1, 0, 0) | 1 | 2 |
+| 18-19 | WEST, TOGGLE_LOAD: box 1 back in its cell | (0, 0, 0) | | 2 |
+| 20-22 | EAST ×2, TOGGLE_LOAD | (2, 0, 0) | 2 | 2 |
+| 23-28 | SOUTH, ASCEND, SOUTH ×3 (over box 5), DESCEND | (2, 4, 0) | 2 | 2 |
+| 29 | WEST: delivery 2 | (1, 4, 0) | 2 | 1 |
+| 30-37 | NORTH, ASCEND, NORTH ×3, DESCEND, EAST, TOGGLE_LOAD: box 2 back | (2, 0, 0) | | 1 |
+| 38-40 | WEST ×2, TOGGLE_LOAD | (0, 0, 0) | 1 | 1 |
+| 41-46 | SOUTH, ASCEND, SOUTH ×3 (over box 3), DESCEND | (0, 4, 0) | 1 | 1 |
+| 47 | EAST: delivery 3 | (1, 4, 0) | 1 | 2 |
+
+  Each delivered box is carried back over the middle row to its own cell
+  before the next request is fetched, the route the rule policy takes.
+
+## Final REINFORCE setting: both layouts, REINFORCE and DQN, best and final
+
+- One REINFORCE setting for both layouts: `--normalize-obs --learning-rate
+  0.001`, entropy 0, one episode per update, moving-average baseline, γ^t
+  in the loss, no advantage normalization. DQN: OSKAR's commands unchanged
+  (raw observations; 3×3: 500,000 steps, exploration fraction 0.04;
+  barrier: 1,000,000 steps, 0.02), rerun locally with seeds 42, 43, 44
+  (`runs/dqn-repro-demo-k3-long-seed*`, `runs/dqn-repro-barrier-rear-k3-long-seed*`).
+  REINFORCE: `runs/rf-final-3x3-k3-seed*` (500,000 steps) and
+  `runs/rf-oskar-barrier-k3-lr-normobs-seed*` (1,000,000 steps).
+- All results: greedy, requested boxes 1 and 2, 20 episodes each, seeds
+  100000-100019 (`evaluate --request-boxes 1 2 --episodes 20 --seed 100000`).
+  Length is the mean over successful episodes.
+
+| Map | Algorithm | Seed | Best, box 1 / box 2 | Best, length | Final, box 1 / box 2 | Final, length | Best checkpoint | Checkpoints at 100% |
+|---|---|---|---|---|---|---|---|---|
+| 3×3 | REINFORCE | 42 | 20 / 20 | 25.9 | 20 / 20 | 25.9 | 175,000 | 64 of 100 |
+| 3×3 | REINFORCE | 43 | 20 / 20 | 25.9 | 20 / 20 | 25.9 | 250,000 | 46 of 100 |
+| 3×3 | REINFORCE | 44 | 20 / 20 | 26.9 | 0 / 0 | | 210,000 | 19 of 100 |
+| 3×3 | DQN | 42 | 20 / 20 | 25.9 | 20 / 20 | 25.9 | 445,000 | 22 of 100 |
+| 3×3 | DQN | 43 | 20 / 20 | 25.9 | 20 / 0 | 98.0 | 265,000 | 30 of 100 |
+| 3×3 | DQN | 44 | 0 / 0 | | 0 / 0 | | 490,000 | 0 of 100 |
+| Barrier | REINFORCE | 42 | 20 / 20 | 49.0 | 0 / 0 | | 680,000 | 14 of 200 |
+| Barrier | REINFORCE | 43 | 20 / 20 | 47.0 | 20 / 20 | 47.0 | 645,000 | 71 of 200 |
+| Barrier | REINFORCE | 44 | 20 / 20 | 49.0 | 20 / 20 | 49.0 | 735,000 | 55 of 200 |
+| Barrier | DQN | 42 | 20 / 20 | 56.3 | 0 / 0 | | 650,000 | 36 of 200 |
+| Barrier | DQN | 43 | 20 / 19 | 59.9 | 20 / 20 | 118.9 | 875,000 | 19 of 200 |
+| Barrier | DQN | 44 | 20 / 20 | 55.6 | 0 / 0 | | 850,000 | 45 of 200 |
+
+  Rule policy: 25.9 steps (3×3), 47.1 (barrier), 40 / 40 on both.
+- **Best-model selection is the same for both algorithms** (checked in the
+  code and in each run's `config.json`): every 5,000 environment steps
+  (`--eval-freq 5000`), the current policy plays 5 greedy episodes
+  (`--eval-episodes 5`) with action masking through the same
+  `train.run_episode`, on seeds `seed + 10000 + i` (10042-10046 for seed
+  42, likewise for 43 and 44), with the request drawn by the environment;
+  the model is saved as `best_model` when the mean episode reward is
+  strictly greater than the best so far (`train.py` `TrainingCallback`,
+  `train_reinforce.py` `evaluate_now`, `--best-by eval`, the default). DQN
+  acts greedily with `predict(deterministic=True)`; REINFORCE takes the most
+  probable valid action. The selection seeds (10042-10046) are not the
+  report seeds (100000-100019). Reward rather than success decides, so among
+  100% checkpoints the one with the shortest episodes is kept; in a run with
+  no successful checkpoint (3×3 DQN seed 44) "best" is the least costly
+  failure.
+- Reading the table: both algorithms reach 40 / 40 with the best model in 6
+  of 6 REINFORCE runs and 5 of 6 DQN runs; the final model is 40 / 40 in 4
+  of 6 REINFORCE runs and 1 of 6 DQN runs. REINFORCE's failures are late
+  collapses with learning rate 0.001 (3×3 seed 44 at about 315,000 steps,
+  barrier seed 42 at about 760,000): the policy becomes deterministic in a
+  loop and the moving-average baseline gives no signal to leave it. Use the
+  best model for the presentation for both algorithms. Best-model lengths:
+  REINFORCE 47.0-49.0 and DQN 55.6-59.9 on the barrier map (rule 47.1);
+  25.9-26.9 for both on 3×3.
+- DQN reruns are not bit-identical with OSKAR's (barrier seed 42: his best
+  at 575,000 steps, 47.2 actions, 10 / 10 per box; the rerun's at 650,000,
+  56.3 steps, 20 / 20 per box).
+- Figure `figures/k3-barrier-reinforce-vs-dqn.png` (same script and panels
+  as the 3×3 figure, `--total 1000000`):
+
+![REINFORCE against DQN on OSKAR's barrier map, K = 3](figures/k3-barrier-reinforce-vs-dqn.png)
+
+  The first 10,000-step bin with all training episodes successful ends at
+  320,000-440,000 steps for REINFORCE and 600,000-970,000 for DQN. The first
+  greedy checkpoint with 5 of 5 comes later for REINFORCE (550,000-720,000
+  steps), at about the same time as for DQN (515,000-855,000): REINFORCE's
+  sampled policy succeeds about 230,000-280,000 steps before its most
+  probable action does, while DQN's ε-greedy training and greedy checkpoints
+  improve together.
+
 ## Template for the next run
 
 ```text
