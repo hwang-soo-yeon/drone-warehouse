@@ -1068,16 +1068,26 @@ than a limit of REINFORCE. Steps of the check:
 
 | Run | Learning rate | Entropy | Normalized advantages | Normalized observation | γ^t in loss | Greedy K = 3, box 1 / box 2 (best; final) | Greedy length | First pickup is the requested box (greedy) | Training K = 3, last tenth |
 |---|---|---|---|---|---|---|---|---|---|
-| 5a `runs/rf-3x3-k3-5a-lr1e-3-ent-normadv` | 0.001 | 0.01 | yes | no | yes | 0 / 0; 0 / 0 | | 24 of 40 | 14.7% |
+| 5a `runs/rf-3x3-k3-5a-lr1e-3-ent-normadv` (discarded setting) | 0.001 | 0.01 | yes | no | yes | 0 / 0; 0 / 0 | | 24 of 40 | 14.7% |
 | B + normalized obs `runs/rf-3x3-k3-B-normobs` | 0.0001 | 0.01 | no | yes | yes | 0 / 0; 0 / 0 | | | 20.4% |
-| lr + normalized obs `runs/rf-3x3-k3-lr1e-3-normobs` | 0.001 | 0 | no | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
-| 5b `runs/rf-3x3-k3-5b-normobs` (seed 42) | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
-| 5b, seed 43 `runs/rf-3x3-k3-5b-normobs-seed43` | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 97.1% |
-| 5b, seed 44 `runs/rf-3x3-k3-5b-normobs-seed44` | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
-| 5c `runs/rf-3x3-k3-5c-normobs-nodw` | 0.001 | 0.01 | yes | yes | no | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| lr + normalized obs `runs/rf-3x3-k3-lr1e-3-normobs` (the final setting, see below) | 0.001 | 0 | no | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5b `runs/rf-3x3-k3-5b-normobs` (seed 42; discarded setting) | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5b, seed 43 `runs/rf-3x3-k3-5b-normobs-seed43` (discarded setting) | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 97.1% |
+| 5b, seed 44 `runs/rf-3x3-k3-5b-normobs-seed44` (discarded setting) | 0.001 | 0.01 | yes | yes | yes | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
+| 5c `runs/rf-3x3-k3-5c-normobs-nodw` (discarded setting) | 0.001 | 0.01 | yes | yes | no | **20 / 20; 20 / 20** | 26.2 / 25.6 | 40 of 40 | 100% |
 | DQN best model (OSKAR) | | | | | | 20 / 20 | 25-28 | | |
 | Rule-based | | | | | | 20 / 20 | 25.9 | | |
 
+- **Discarded setting: `--normalize-advantages` with one episode per
+  update** (5a, 5b, 5c above). With `--batch-episodes 1` the option
+  standardizes G_t - b_t within a single episode, so every episode gets
+  mean advantage 0 and the signal whether the episode as a whole went well
+  or badly is removed; only the ordering of steps inside the episode is
+  left. It happened not to matter on the 3×3 map (the run without it
+  succeeds as well), but on the barrier map it stops learning (see the
+  barrier section below). The runs are kept for the record; the results and
+  the figure below use the final setting (learning rate 0.001, normalized
+  observations, no entropy bonus, no advantage normalization).
 - Result: with normalized observations and learning rate 0.001, REINFORCE
   solves the 3×3 K = 3 task as DQN does: greedy 40 of 40 for both best and
   final models, on three seeds, about 26 steps (the rule policy's 25.9),
@@ -1130,7 +1140,8 @@ than a limit of REINFORCE. Steps of the check:
   checkpoint evaluations reached 100%.
 - Figure `figures/k3-3x3-reinforce-vs-dqn.png` (script
   `checks/plot_k3_curves.py`), x-axis environment steps for both:
-  REINFORCE setting 5b (seeds 42, 43, 44) and the DQN reruns. Top: share of
+  REINFORCE with the final setting (`runs/rf-final-3x3-k3-seed{42,43,44}`,
+  see "Final REINFORCE setting" below) and the DQN reruns. Top: share of
   training episodes that completed K = 3, per 10,000-step bin (REINFORCE
   samples its policy, DQN acts ε-greedily with ε = 0.05 after 20,000
   steps). Bottom: greedy checkpoint evaluations, 5 episodes every 5,000
@@ -1138,11 +1149,13 @@ than a limit of REINFORCE. Steps of the check:
 
 ![REINFORCE against DQN on the 3×3 K = 3 map](figures/k3-3x3-reinforce-vs-dqn.png)
 
-- Result: both methods need about 200,000 steps before the first greedy
-  checkpoint succeeds. After that, all three REINFORCE seeds stay at 95-100%
-  in training and at 100% in almost every greedy checkpoint. Of the DQN
-  seeds, two reach 100% in training and 22-30 of 100 checkpoints, and seed
-  44 never learns K = 3.
+- Result: the first greedy checkpoint with 5 of 5 successes comes at
+  175,000-250,000 steps for REINFORCE and 225,000-235,000 for DQN (DQN seed
+  44 never reaches one). REINFORCE seeds 42 and 43 then stay at 95-100% in
+  training until the end; seed 44 collapses at about 315,000 steps (its last
+  successful training episode) and does not recover, as the K = 1 run with
+  learning rate 0.001 did. Greedy checkpoints at 100%: REINFORCE 64, 46 and
+  19 of 100; DQN 22, 30 and 0 of 100.
 
 ## Template for the next run
 

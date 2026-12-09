@@ -1,4 +1,4 @@
-"""Plot REINFORCE and DQN learning curves on the 3x3 K = 3 map against environment steps.
+"""Plot REINFORCE and DQN learning curves (K deliveries) against environment steps.
 
 Top: share of training episodes that completed all K deliveries, per 10,000-step bin
 (episodes counted in the bin where they end; REINFORCE samples its policy, DQN acts
@@ -6,6 +6,7 @@ epsilon-greedily). Bottom: greedy checkpoint evaluations (5 episodes every 5,000
 Thin lines are seeds, thick lines their mean.
 
 usage: python checks/plot_k3_curves.py OUT.png --reinforce RUN [RUN ...] --dqn RUN [RUN ...]
+       [--total STEPS] [--title TEXT]
 """
 import argparse
 import csv
@@ -51,6 +52,7 @@ def main():
     parser.add_argument("--reinforce", nargs="+", required=True)
     parser.add_argument("--dqn", nargs="+", required=True)
     parser.add_argument("--total", type=int, default=500_000)
+    parser.add_argument("--title", default="3×3 map, one drone, K = 3, N = 500")
     args = parser.parse_args()
 
     plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": TEXT,
@@ -90,7 +92,7 @@ def main():
     axes[1].set_xlabel("Environment steps")
     axes[1].xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(
         lambda value, _: f"{value / 1000:.0f}k"))
-    fig.suptitle("3×3 map, one drone, K = 3, N = 500: REINFORCE vs DQN (thin lines: seeds 42, 43, 44)",
+    fig.suptitle(f"{args.title}: REINFORCE vs DQN (thin lines: seeds 42, 43, 44)",
                  x=0.01, ha="left", fontsize=12)
     fig.tight_layout()
     args.output.parent.mkdir(parents=True, exist_ok=True)
