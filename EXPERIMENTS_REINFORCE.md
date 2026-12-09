@@ -1084,7 +1084,11 @@ than a limit of REINFORCE. Steps of the check:
   and the first box picked up is always the requested one (all 60
   pickups per initial request are requested boxes for seed 42). Training
   completes K = 3 in 69-89% of the episodes of the first tenth and in
-  97-100% from the second tenth on (by about 50,000 steps); entropy falls to
+  97-100% from the second tenth on. These are tenths of the episodes, not
+  of the steps: failing episodes last 500 steps and successful ones about 26,
+  so the first tenth of the episodes covers the first 174,000-247,000 steps.
+  Counted in 10,000-step bins, every bin is at 95% or more from 110,000-
+  220,000 steps on (5b seeds: 180,000, 220,000, 180,000). Entropy falls to
   0.01-0.06. The sampled policy also succeeds in 40 of 40 (33-46 steps).
 - Both changes are needed. Learning rate 0.001 without normalization (5a)
   fails; normalization with learning rate 0.0001 (B) fails (entropy stays
@@ -1108,6 +1112,37 @@ than a limit of REINFORCE. Steps of the check:
   observations, learning rate 0.001), and the random and rule-based
   references. Next: rerun the barrier layout with normalized observations
   and learning rate 0.001.
+
+## Learning curves on the 3×3 K = 3 map: REINFORCE against DQN
+
+- OSKAR's DQN runs are in the repository as `config.json` only (no
+  `episodes.csv`, `evaluations.csv` or TensorBoard logs), so their curves
+  cannot be overlaid directly. I reran his command
+  (`train.py train --layout demo ... --total-timesteps 500000
+  --exploration-fraction 0.04 --eval-freq 5000 --record-every 25`, as in
+  EXPERIMENTS_DQN.md) with seeds 42, 43 and 44:
+  `runs/dqn-repro-demo-k3-long-seed{42,43,44}`.
+- Reproduction check (best model, `train.py evaluate --request-boxes 1 2
+  --episodes 20 --seed 100000`): seed 42: 20 / 20 and 20 / 20, best
+  checkpoint at 445,000 steps (OSKAR: 390,000, also 20 / 20 and 20 / 20;
+  SB3 runs are not bit-identical across machines). Seed 43: 20 / 20 and
+  20 / 20 (best at 265,000). Seed 44: 0 / 20 and 0 / 20; none of its 100
+  checkpoint evaluations reached 100%.
+- Figure `figures/k3-3x3-reinforce-vs-dqn.png` (script
+  `checks/plot_k3_curves.py`), x-axis environment steps for both:
+  REINFORCE setting 5b (seeds 42, 43, 44) and the DQN reruns. Top: share of
+  training episodes that completed K = 3, per 10,000-step bin (REINFORCE
+  samples its policy, DQN acts ε-greedily with ε = 0.05 after 20,000
+  steps). Bottom: greedy checkpoint evaluations, 5 episodes every 5,000
+  steps.
+
+![REINFORCE against DQN on the 3×3 K = 3 map](figures/k3-3x3-reinforce-vs-dqn.png)
+
+- Result: both methods need about 200,000 steps before the first greedy
+  checkpoint succeeds. After that, all three REINFORCE seeds stay at 95-100%
+  in training and at 100% in almost every greedy checkpoint. Of the DQN
+  seeds, two reach 100% in training and 22-30 of 100 checkpoints, and seed
+  44 never learns K = 3.
 
 ## Template for the next run
 
