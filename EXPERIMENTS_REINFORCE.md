@@ -1309,6 +1309,7 @@ than a limit of REINFORCE. Steps of the check:
 | Barrier | DQN | 42 | 20 / 20 | 56.3 | 0 / 0 | | 650,000 | 36 of 200 |
 | Barrier | DQN | 43 | 20 / 19 | 59.9 | 20 / 20 | 118.9 | 875,000 | 19 of 200 |
 | Barrier | DQN | 44 | 20 / 20 | 55.6 | 0 / 0 | | 850,000 | 45 of 200 |
+| Barrier | DQN + `--normalize-obs` | 42 | 20 / 20 | 180.8 | 0 / 0 | | 385,000 | 3 of 200 |
 
   Rule policy: 25.9 steps (3×3), 47.1 (barrier), 40 / 40 on both.
 - **Best-model selection is the same for both algorithms** (checked in the
@@ -1335,6 +1336,19 @@ than a limit of REINFORCE. Steps of the check:
   best model for the presentation for both algorithms. Best-model lengths:
   REINFORCE 47.0-49.0 and DQN 55.6-59.9 on the barrier map (rule 47.1);
   25.9-26.9 for both on 3×3.
+- **DQN with normalized observations** (barrier, seed 42; OSKAR's command
+  plus `--normalize-obs`, the same `NormalizeObservation` wrapper as
+  REINFORCE; `runs/dqn-barrier-rear-k3-long-normobs-seed42`): it learns
+  earlier, but is less stable and its routes are much longer. The first
+  10,000-step bin with every training episode successful ends at 380,000
+  steps (raw: 600,000), and the first greedy 5 of 5 comes at 385,000 (raw:
+  580,000). But only 3 of 200 checkpoints reach 100% (385,000, 440,000,
+  450,000 steps, with checkpoint lengths 197-415; raw: 36 of 200). Training
+  K = 3 success per tenth of the steps is 0, 0, 1, 64, 70, 1, 39, 57, 13
+  and 4%. Best model: 40 / 40, but 180.8 steps on average (raw: 56.3,
+  rule: 47.1). Final model: 0 / 40, as for the raw run. So normalization
+  is not what DQN lacks: with raw observations it finds shorter routes and
+  holds them longer. One seed only.
 - DQN reruns are not bit-identical with OSKAR's (barrier seed 42: his best
   at 575,000 steps, 47.2 actions, 10 / 10 per box; the rerun's at 650,000,
   56.3 steps, 20 / 20 per box).
