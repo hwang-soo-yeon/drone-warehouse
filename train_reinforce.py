@@ -181,22 +181,39 @@ def batch_mean_baseline(returns_per_episode):
     return [mean[:len(returns)].copy() for returns in returns_per_episode]
 
 
-def reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks=None):
+def reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks=None,
+                   advantages=None, discount_weight=True):
     """-sum_t gamma^t (G_t - b_t) log pi(a_t | s_t); G_t and b_t are constants.
 
     ``masks`` (one boolean row per step, or None) are the action masks the
-    actions were sampled with; pi is then the masked policy.
+    actions were sampled with; pi is then the masked policy. ``advantages``,
+    if given, replaces G_t - b_t (for example normalized advantages).
+    ``discount_weight=False`` drops the gamma^t factor (G_t stays discounted),
+    as most implementations do.
     """
     log_probabilities = policy.distribution(observations, masks).log_prob(actions)
+    if advantages is None:
+        advantages = returns - baseline
+    advantages = torch.as_tensor(advantages, dtype=torch.float32)
+    if not discount_weight:
+        return -(advantages * log_probabilities).sum()
     discounts = torch.as_tensor(gamma ** np.arange(len(returns)), dtype=torch.float32)
-    advantages = torch.as_tensor(returns - baseline, dtype=torch.float32)
     return -(discounts * advantages * log_probabilities).sum()
 
 
+def normalize_advantages(returns_per_episode, baselines):
+    """(G_t - b_t) of every episode, standardized over all steps of the batch."""
+    raw = [returns - baseline for returns, baseline in zip(returns_per_episode, baselines)]
+    flat = np.concatenate(raw)
+    mean, std = flat.mean(), flat.std()
+    return [(advantage - mean) / (std + 1e-8) for advantage in raw]
+
+
 def episode_loss(policy, observations, actions, returns, baseline, gamma, masks=None,
-                 entropy_coef=0.0):
+                 entropy_coef=0.0, advantages=None, discount_weight=True):
     """``reinforce_loss`` minus ``entropy_coef * sum_t H(pi(.|s_t))`` for one episode."""
-    loss = reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks)
+    loss = reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks,
+                          advantages, discount_weight)
     if entropy_coef > 0:
         loss = loss - entropy_coef * policy.distribution(observations, masks).entropy().sum()
     return loss
@@ -210,11 +227,11 @@ def initial_potential(env):
         return 0.0
 
 
-def evaluate_policy(agent, env, seed, episodes):
+def evaluate_policy(agent, env, seed, episodes, requested_box_id=None):
     results = []
     for i in range(episodes):
         agent.reseed(seed + i)
-        results.append(run_episode(agent, env, seed + i))
+        results.append(run_episode(agent, env, seed + i, requested_box_id=requested_box_id))
     return {key: float(np.mean([r[key] for r in results])) for key in EVAL_KEYS}
 
 
@@ -270,6 +287,15 @@ def parse_args():
     train.add_argument("--entropy-coef", type=non_negative_float, default=0.0,
                        help="weight of the entropy bonus: the loss subtracts coef * "
                             "sum_t H(pi(.|s_t)) per episode (default: 0, no bonus)")
+    train.add_argument("--normalize-advantages", action="store_true",
+                       help="standardize G_t - b_t over all steps of each update batch "
+                            "(mean 0, std 1); off by default")
+    train.add_argument("--no-discount-weight", action="store_true",
+                       help="drop the gamma^t factor in front of each step's term of the loss "
+                            "(G_t stays discounted); by default the loss keeps it")
+    train.add_argument("--request-box", type=positive_int, default=None,
+                       help="fix the initial request to this shelf ID in training and in the "
+                            "checkpoint evaluations (with K = 1 the only request served)")
     train.add_argument("--baseline-rate", type=probability, default=0.05,
                        help="moving-average rate of the time-step baseline (default: 0.05)")
     train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
@@ -332,6 +358,9 @@ def train(args):
                  "batch of finished episodes"),
         "batch_episodes": args.batch_episodes,
         "entropy_coef": args.entropy_coef,
+        **({"normalize_advantages": True} if args.normalize_advantages else {}),
+        **({"discount_weight": False} if args.no_discount_weight else {}),
+        **({"request_box": args.request_box} if args.request_box is not None else {}),
         "baseline": args.baseline,
         "baseline_description": {
             "moving-average": "per-time-step exponential moving average of past returns, "
@@ -413,14 +442,14 @@ def train(args):
         nonlocal best_reward
         policy.eval()
         results = {prefix: evaluate_policy(agents[prefix], eval_env, config["eval_seed"],
-                                           args.eval_episodes)
+                                           args.eval_episodes, args.request_box)
                    for prefix, eval_env in eval_envs.items()}
         if sample_agent is not None:
             # the sampled policy reseeds its own generator per episode, so this does not
             # change the training run
             results["evaluation_sample"] = evaluate_policy(
                 sample_agent, eval_envs["evaluation"], config["eval_seed"],
-                args.sample_eval_episodes)
+                args.sample_eval_episodes, args.request_box)
         policy.train()
         seconds = time.perf_counter() - start
         writer.add_scalar("time/training_seconds", seconds, timesteps)
@@ -458,12 +487,17 @@ def train(args):
             baselines = [value_baseline.values(episode["observations"]) for episode in batch]
         else:
             baselines = [baseline.values(len(episode["returns"])) for episode in batch]
+        advantages = [None] * len(batch)
+        if args.normalize_advantages:
+            advantages = normalize_advantages([episode["returns"] for episode in batch],
+                                              baselines)
         losses = []
-        for episode, baseline_values in zip(batch, baselines):
+        for episode, baseline_values, advantage in zip(batch, baselines, advantages):
             losses.append(episode_loss(policy, episode["observations"],
                                        torch.as_tensor(episode["actions"]),
                                        episode["returns"], baseline_values, config["gamma"],
-                                       episode["masks"], args.entropy_coef))
+                                       episode["masks"], args.entropy_coef, advantage,
+                                       not args.no_discount_weight))
         loss = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
         optimizer.zero_grad()
         loss.backward()
@@ -514,7 +548,9 @@ def train(args):
         timesteps = 0
         episodes = 0
         batch = []
-        observation, _ = env.reset(seed=args.seed)
+        reset_options = ({"requested_box_id": args.request_box}
+                         if args.request_box is not None else None)
+        observation, _ = env.reset(seed=args.seed, options=reset_options)
         while timesteps < args.total_timesteps:
             episode = {"observations": [], "actions": [], "masks": [], "rewards": [],
                        "shaping": [], "start_potential": initial_potential(env)}
@@ -547,7 +583,7 @@ def train(args):
                 batch = []
             if not budget_left:
                 break
-            observation, _ = env.reset()
+            observation, _ = env.reset(options=reset_options)
 
         save_policy(policy, output_dir / "final_model.pt", config, value_baseline)
         print(f"Saved final model to {output_dir / 'final_model.pt'} "

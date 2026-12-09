@@ -14,6 +14,7 @@ pytest.importorskip("stable_baselines3")
 pytest.importorskip("tensorboard")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
 from train_reinforce import (  # noqa: E402
     PolicyNetwork, TimeStepBaseline, ValueBaseline, discounted_returns, reinforce_loss,
 )
@@ -353,3 +354,62 @@ def test_best_by_sample_evaluates_sampled_policy_without_changing_training(tmp_p
     plain = torch.load(runs["plain"] / "final_model.pt")["state_dict"]
     sampled = torch.load(runs["sample"] / "final_model.pt")["state_dict"]
     assert all(torch.equal(plain[k], sampled[k]) for k in plain)
+
+
+def test_normalized_advantages_and_loss_without_discount_weight():
+    from train_reinforce import normalize_advantages
+    returns = [np.array([3.0, 2.0, 1.0]), np.array([5.0, 1.0])]
+    baselines = [np.array([1.0, 1.0, 1.0]), np.array([1.0, 1.0])]
+    advantages = normalize_advantages(returns, baselines)
+    flat = np.concatenate(advantages)
+    assert flat.mean() == pytest.approx(0, abs=1e-9) and flat.std() == pytest.approx(1, abs=1e-6)
+    raw = np.array([2.0, 1.0, 0.0, 4.0, 0.0])
+    assert flat == pytest.approx((raw - raw.mean()) / raw.std(), abs=1e-6)
+
+    torch.manual_seed(0)
+    policy = PolicyNetwork(4, 3)
+    observations = torch.randn(3, 4)
+    actions = torch.tensor([0, 2, 1])
+    loss = reinforce_loss(policy, observations, actions, returns[0], baselines[0], 0.5,
+                          discount_weight=False)
+    # without gamma^t every step's term has weight 1, as with gamma = 1 in the weight
+    same = reinforce_loss(policy, observations, actions, returns[0], baselines[0], 1.0)
+    assert loss.item() == pytest.approx(same.item())
+    given = reinforce_loss(policy, observations, actions, returns[0], baselines[0], 0.5,
+                           advantages=np.array([1.0, -1.0, 0.5]))
+    log_p = policy.distribution(observations).log_prob(actions)
+    expected = -(torch.tensor([1.0, 0.5, 0.25]) * torch.tensor([1.0, -1.0, 0.5]) * log_p).sum()
+    assert given.item() == pytest.approx(expected.item(), rel=1e-6)
+
+
+def test_request_box_fixes_the_initial_request_in_training(tmp_path):
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(ROOT / "train_reinforce.py"), "train", "--layout", "demo",
+         "--action-mode", "compass", "--action-mask", "--request-features",
+         "--request-box", "2", "--normalize-advantages", "--no-discount-weight",
+         "--total-timesteps", "400", "--max-steps", "40", "--eval-freq", "200",
+         "--eval-episodes", "2", "--output-dir", str(run_dir)],
+        check=True, capture_output=True, text=True,
+    )
+    config = json.loads((run_dir / "config.json").read_text())
+    assert config["request_box"] == 2 and config["normalize_advantages"] is True
+    assert config["discount_weight"] is False
+    from train import make_env
+    from train_reinforce import PolicyAgent, evaluate_policy, load_policy
+    env = make_env(config, observe_action_mask=False)
+    try:
+        requested = []
+        original_reset = env.reset
+
+        def recording_reset(**kwargs):
+            result = original_reset(**kwargs)
+            requested.append(env.unwrapped.request_queue[0].id)
+            return result
+        env.reset = recording_reset
+        agent = PolicyAgent(load_policy(run_dir / "final_model.pt"), "greedy",
+                            env.get_wrapper_attr("action_masks"))
+        evaluate_policy(agent, env, 0, 3, requested_box_id=2)
+        assert requested == [2, 2, 2]
+    finally:
+        env.close()
