@@ -530,6 +530,116 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
 - Verdict: failure for all three seeds in evaluation (no delivery). A
   smaller layout with masking is not enough for the current REINFORCE setup.
 
+## Code base: merge with OSKAR's dqn-training branch
+
+- From here on, runs use the branch `compass-movement`: OSKAR's
+  `upstream/dqn-training` (compass actions, `--layout demo`, request
+  features, uniform costs, masked DQN) with this branch merged in. The
+  environment (`rware/`) is OSKAR's version, unchanged.
+- `train_reinforce.py`, `random_policy.py` and `rule_policy.py` take the same
+  environment options as `train.py` (`--layout`, `--action-mode`,
+  `--action-cost-mode`, `--request-features`, `--start-mode`, plus
+  `--cost-scale`, `--normalize-obs`, `--shaping-scale`, `--column-height`).
+  The shaping distances and the rule policy have a compass mode (four direct
+  moves, no turns).
+- As in OSKAR's masked DQN, masking (`--action-mask`) also turns off the
+  environment's extra 0.20 invalid-action penalty. The REINFORCE policy reads
+  the mask from `action_masks()`; it is not part of its input (the masked DQN
+  appends it to the observation and its feature extractor removes it again,
+  so both networks see the same input).
+- With the default options (rotation actions, tiny layout, standard costs)
+  REINFORCE, DQN, random-policy and rule-policy outputs are identical to
+  those before the merge for the same seeds. Masked runs with two drones
+  would now report rewards without the 0.20 penalty for drone-drone blocked
+  moves (the masked random policy above: 1.8 per episode).
+
+## OSKAR's demo setting: random and rule-based reference
+
+- Setting (as `runs/one-drone-demo-request-features` in
+  [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md), the DQN run with 80% success):
+  `--layout demo` (3×3: two boxes in the top corners, one goal at the bottom
+  centre, one active request), `--action-mode compass`,
+  `--action-cost-mode uniform` (0.01 per action, +10 per delivery),
+  `--request-features`, one drone, random starts, K = 1, N = 500.
+- Random policy: `random_policy.py`, 2,000 episodes (reset seeds 42 + i,
+  action seed 42); results in `runs/random-policy/demo-*.json`. Mask on also
+  turns off the invalid-action penalty, as in the masked runs.
+- Rule policy: `rule_policy.py --action-masking`, 20 episodes, seeds
+  10042-10061, `runs/rule-demo-compass-uniform-k1-n500`; every chosen action
+  was valid under the mask.
+
+| Policy | Episodes | Episodes with ≥ 1 delivery | Rate (95% CI) | Steps | Mean length | Requested pickup | Blocked moves per episode | Invalid actions drawn | Mean reward |
+|---|---|---|---|---|---|---|---|---|---|
+| Random, mask off | 2,000 | 1,072 | 53.6% (51.4-55.8) | 687,445 | 343.7 | 70.5% | 108.2 | 42.9% | -27.58 |
+| Random, mask on | 2,000 | 1,403 | 70.2% (68.1-72.1) | 546,367 | 273.2 | 84.0% | 0.0 | 0% | 4.28 |
+| Rule-based | 20 | 20 | 100% | 117 | 5.85 | 100% | 0.0 | 0% | 9.94 |
+
+- Result: on this map a delivery within 500 steps is common even by chance:
+  the masked random policy delivers in 70% of episodes. The rule policy
+  needs 5.85 steps on average (at most 4 moves to a box, one load, 3 moves
+  to the goal).
+
+## OSKAR's demo setting with REINFORCE, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-reinforce-demo-request-features-seed42`, `-seed43`,
+  `-seed44`.
+- Question: Does REINFORCE reach the DQN result (final model 4 of 5 on the
+  checkpoint seeds) in exactly the same environment?
+- Settings: environment as in the previous section with `--action-mask`;
+  200,000 steps; evaluation every 5,000 steps on 5 episodes (seeds
+  seed + 10,000 onwards, greedy), best model by mean evaluation reward, as for
+  DQN. No shaping, no observation normalization, cost scale 1. REINFORCE as
+  before: MLP 64-64, Adam 0.001, moving-average baseline, one update per
+  episode.
+- Evaluation: final and best models, greedy, with the mask: (a) seeds
+  10042-10046, the checkpoint seeds of the DQN run (the REINFORCE runs with
+  seeds 43 and 44 used 10043-10047 and 10044-10048 during training); (b) 20
+  fresh seeds 100000-100019 with box 1 (top left) and box 2 (top right) as
+  the initial request, as in OSKAR's fresh-seed evaluation.
+
+| Seed | Seeds 10042-10046, final / best (of 5) | Best checkpoint | Fresh seeds, best model: box 1 / box 2 (of 20) | Fresh seeds, final model | Training episodes with a delivery | Final entropy | Training time |
+|---|---|---|---|---|---|---|---|
+| 42 | 0 / 3 | 175,000 steps | 20 / 0 | 0 / 0 | 264 of 639 (41.3%) | 0.17 | 312 s |
+| 43 | 0 / 0 | 5,000 steps (no success at any checkpoint) | 0 / 0 | 0 / 0 | 299 of 670 (44.6%) | 1.07 | 311 s |
+| 44 | 0 / 3 | 25,000 steps (5 of 5 on its seeds 10044-10048) | 20 / 0 | 0 / 0 | 242 of 619 (39.1%) | 0.15 | 308 s |
+| DQN, seed 42 (OSKAR) | 4 / not reported | | | | | | |
+
+- Result: no REINFORCE final model delivers on any evaluation seed. The best
+  models of seeds 42 and 44 deliver whenever box 1 is requested (20 of 20,
+  12.8-20.6 steps) and never when box 2 is requested, so they go to box 1
+  regardless of the request; 3 of the 5 checkpoint seeds request box 1.
+  Seed 43 never delivered in a checkpoint evaluation. Evaluation success over
+  the 40 checkpoints: seed 42 at most 60% (5 checkpoints above 0, from
+  165,000 steps), seed 44 100% once (25,000 steps, then at most 40%), seed 43
+  always 0%.
+- Observation: training episodes delivered in 39-45% of cases (per tenth of
+  training: 10-64%), below the masked random policy's 70%, so the sampled
+  policy did not improve over chance. In the last tenth of training the
+  successful episodes took 27-30 steps on average; the others ran to the
+  500-step limit. The greedy policy is worse than the sampled one: the final
+  model of seed 42, for example, alternates WEST and EAST on the bottom row
+  until the limit. The checkpoint seeds request box 2, 2, 1, 1, 1; the request
+  flag and offset are in the input, but the best policies ignore them.
+- Comparison with DQN: same environment, mask, evaluation seeds and budget;
+  the DQN final model delivered on 4 of 5 seeds, REINFORCE final models on 0
+  of 5 for all three seeds. See the table below for the remaining
+  differences, which are all in the learning algorithm.
+- Verdict: failure for all three seeds (final models), partial for the best
+  checkpoints of seeds 42 and 44 (box 1 only).
+
+| | DQN (OSKAR, `runs/one-drone-demo-request-features`) | REINFORCE (these runs) |
+|---|---|---|
+| Algorithm | Stable-Baselines3 masked DQN | REINFORCE, per-time-step moving-average baseline (PyTorch) |
+| Updates | every 4 steps, batch 32 from a 1,000,000-step replay buffer, from step 100; target network every 10,000 steps | one Adam step per finished episode; the unfinished last episode is not used |
+| Learning rate | 0.0001 (library default) | 0.001 |
+| Exploration | ε-greedy, ε from 1.0 to 0.05 over the first 20,000 steps; random actions drawn from the valid ones | samples from the masked softmax policy throughout |
+| Mask | Q-values of invalid actions -inf for greedy choice and learning target; mask appended to the observation and removed by the feature extractor | logits of invalid actions -inf for sampling, log π and entropy; mask not in the observation |
+| Network | MLP 64-64 ReLU | MLP 64-64 ReLU |
+| γ | 0.99 | 0.99 |
+| Seeds | 42 | 42, 43, 44 |
+| Versions | Stable-Baselines3 2.7.1, PyTorch 2.8.0 | PyTorch 2.14.1 |
+| Same in both | demo layout, compass, uniform costs, no invalid-action penalty, request features, one drone, random starts, one request, K = 1, N = 500, 200,000 steps, evaluation every 5,000 steps on 5 greedy episodes from seed + 10,000, best model by mean evaluation reward; no shaping, no observation normalization, cost scale 1 | |
+
 ## Template for the next run
 
 ```text
