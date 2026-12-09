@@ -248,3 +248,78 @@ def test_column_height_builds_a_smaller_layout_and_defaults_to_tiny():
         assert env.unwrapped.grid_size == grid
         assert len(env.unwrapped.shelfs) == shelves
         env.close()
+
+
+# --- batch updates, batch-mean baseline and entropy bonus ----------------
+
+def test_batch_mean_baseline_averages_returns_per_time_step():
+    from train_reinforce import batch_mean_baseline
+    baselines = batch_mean_baseline([np.array([1.0, 2.0, 3.0]), np.array([3.0, 4.0]),
+                                     np.array([5.0])])
+    assert baselines[0] == pytest.approx([3.0, 3.0, 3.0])  # step 2 reached only by episode 1
+    assert baselines[1] == pytest.approx([3.0, 3.0])
+    assert baselines[2] == pytest.approx([3.0])
+
+
+def test_entropy_bonus_is_subtracted_from_the_loss():
+    from train_reinforce import episode_loss
+    torch.manual_seed(0)
+    policy = PolicyNetwork(observation_size=3, action_count=4)
+    observations = torch.randn(5, 3)
+    actions = torch.tensor([0, 1, 2, 3, 0])
+    masks = torch.tensor([[True, True, True, True]] * 4 + [[True, False, True, False]])
+    returns, baseline = np.linspace(0, 1, 5), np.zeros(5)
+    base = reinforce_loss(policy, observations, actions, returns, baseline, 0.99, masks)
+    assert torch.equal(episode_loss(policy, observations, actions, returns, baseline, 0.99,
+                                    masks), base)
+    entropy = policy.distribution(observations, masks).entropy().sum()
+    with_bonus = episode_loss(policy, observations, actions, returns, baseline, 0.99, masks,
+                              entropy_coef=0.01)
+    assert with_bonus.item() == pytest.approx((base - 0.01 * entropy).item())
+    with_bonus.backward()
+    assert all(torch.isfinite(p.grad).all() for p in policy.parameters())
+
+
+@pytest.mark.parametrize("extra", [[], ["--baseline", "batch-mean"]])
+def test_batch_training_logs_every_episode_and_updates_once_per_batch(tmp_path, extra):
+    script = Path(__file__).resolve().parents[1] / "train_reinforce.py"
+    run_dir = tmp_path / "run"
+    subprocess.run(
+        [sys.executable, str(script), "train", "--output-dir", str(run_dir),
+         "--total-timesteps", "120", "--max-steps", "4", "--eval-freq", "60",
+         "--eval-episodes", "1", "--batch-episodes", "4", "--entropy-coef", "0.01", *extra],
+        check=True, capture_output=True, text=True,
+    )
+    settings = json.loads((run_dir / "config.json").read_text())
+    assert settings["batch_episodes"] == 4 and settings["entropy_coef"] == 0.01
+    with open(run_dir / "episodes.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [int(row["episode"]) for row in rows] == list(range(1, 31))
+    # the episodes of one batch share the update's loss
+    losses = [row["loss"] for row in rows]
+    assert all(len(set(losses[i:i + 4])) == 1 for i in range(0, 28, 4))
+
+
+def test_batch_mean_baseline_needs_a_batch(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "train_reinforce.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "train", "--output-dir", str(tmp_path / "run"),
+         "--baseline", "batch-mean"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2 and "--batch-episodes" in result.stderr
+
+
+def test_rule_policy_request_boxes_sets_the_first_request():
+    from rule_policy import run_episode
+    from train import DEMO_LAYOUT, make_env
+    env = make_env({"env_id": "rware-tiny-1ag-v2", "layout": DEMO_LAYOUT,
+                    "action_mode": "compass", "target_deliveries": 1, "max_steps": 50,
+                    "request_queue_size": 1})
+    try:
+        for box in (1, 2):
+            result = run_episode(env, 100000, requested_box_id=box)
+            assert result["success"]
+            assert env.unwrapped.agents[0].carrying_shelf.id == box
+    finally:
+        env.close()

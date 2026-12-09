@@ -24,7 +24,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from train import (EVAL_KEYS, GAMMA, add_environment_arguments, check_environment_arguments,
                    environment_config, eval_start_modes, evaluate_episodes, make_env,
-                   positive_int, run_episode)
+                   non_negative_float, positive_int, run_episode)
 from training_wrappers import step_shaping
 
 
@@ -166,6 +166,21 @@ class TimeStepBaseline:
         seen[:] = True
 
 
+def batch_mean_baseline(returns_per_episode):
+    """b_t for each episode: mean of G_t over the batch's episodes that reached step t.
+
+    A time step reached by only one episode gets b_t = G_t (zero advantage).
+    """
+    longest = max(len(returns) for returns in returns_per_episode)
+    total = np.zeros(longest)
+    count = np.zeros(longest)
+    for returns in returns_per_episode:
+        total[:len(returns)] += returns
+        count[:len(returns)] += 1
+    mean = total / np.maximum(count, 1)
+    return [mean[:len(returns)].copy() for returns in returns_per_episode]
+
+
 def reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks=None):
     """-sum_t gamma^t (G_t - b_t) log pi(a_t | s_t); G_t and b_t are constants.
 
@@ -176,6 +191,15 @@ def reinforce_loss(policy, observations, actions, returns, baseline, gamma, mask
     discounts = torch.as_tensor(gamma ** np.arange(len(returns)), dtype=torch.float32)
     advantages = torch.as_tensor(returns - baseline, dtype=torch.float32)
     return -(discounts * advantages * log_probabilities).sum()
+
+
+def episode_loss(policy, observations, actions, returns, baseline, gamma, masks=None,
+                 entropy_coef=0.0):
+    """``reinforce_loss`` minus ``entropy_coef * sum_t H(pi(.|s_t))`` for one episode."""
+    loss = reinforce_loss(policy, observations, actions, returns, baseline, gamma, masks)
+    if entropy_coef > 0:
+        loss = loss - entropy_coef * policy.distribution(observations, masks).entropy().sum()
+    return loss
 
 
 def initial_potential(env):
@@ -234,10 +258,18 @@ def parse_args():
                        help="environment steps (default: 200000)")
     train.add_argument("--learning-rate", type=positive_float, default=1e-3,
                        help="Adam learning rate (default: 0.001)")
-    train.add_argument("--baseline", choices=("moving-average", "value"),
+    train.add_argument("--baseline", choices=("moving-average", "value", "batch-mean"),
                        default="moving-average",
                        help="moving-average: per-time-step average of past returns; "
-                            "value: state-value network b(s_t) (default: moving-average)")
+                            "value: state-value network b(s_t); batch-mean: per-time-step "
+                            "mean of G_t over the episodes of the update batch "
+                            "(needs --batch-episodes 2 or more) (default: moving-average)")
+    train.add_argument("--batch-episodes", type=positive_int, default=1,
+                       help="finished episodes per policy update; the loss is the mean of "
+                            "their episode losses (default: 1)")
+    train.add_argument("--entropy-coef", type=non_negative_float, default=0.0,
+                       help="weight of the entropy bonus: the loss subtracts coef * "
+                            "sum_t H(pi(.|s_t)) per episode (default: 0, no bonus)")
     train.add_argument("--baseline-rate", type=probability, default=0.05,
                        help="moving-average rate of the time-step baseline (default: 0.05)")
     train.add_argument("--eval-policy", choices=("greedy", "sample"), default="greedy",
@@ -271,6 +303,8 @@ def parse_args():
     args = parser.parse_args()
     if args.command == "train":
         check_environment_arguments(train, args)
+        if args.baseline == "batch-mean" and args.batch_episodes < 2:
+            train.error("--baseline batch-mean needs --batch-episodes 2 or more")
     return args
 
 
@@ -285,13 +319,21 @@ def train(args):
         "optimizer": "Adam",
         "hidden_size": 64,
         "policy_network": "MLP, two hidden layers of 64 ReLU units, softmax over joint actions",
-        "loss": "-sum_t gamma^t (G_t - b_t) log pi(a_t|s_t), one update per finished episode",
+        "loss": ("mean over the batch's episodes of -sum_t gamma^t (G_t - b_t) "
+                 "log pi(a_t|s_t) - entropy_coef * sum_t H(pi(.|s_t)); one update per "
+                 "batch of finished episodes"),
+        "batch_episodes": args.batch_episodes,
+        "entropy_coef": args.entropy_coef,
         "baseline": args.baseline,
-        "baseline_description": (
-            "per-time-step exponential moving average of past returns, constant in the loss"
-            if args.baseline == "moving-average" else
-            "state-value network b(s_t), MLP 64-64 ReLU, fitted to G_t by MSE with Adam "
-            "(same learning rate, one step per episode), constant in the policy loss"),
+        "baseline_description": {
+            "moving-average": "per-time-step exponential moving average of past returns, "
+                              "constant in the loss",
+            "value": "state-value network b(s_t), MLP 64-64 ReLU, fitted to G_t by MSE with "
+                     "Adam (same learning rate, one step per episode), constant in the policy "
+                     "loss",
+            "batch-mean": "per-time-step mean of G_t over the episodes of the update batch "
+                          "that reached the step, constant in the loss",
+        }[args.baseline],
         "baseline_rate": args.baseline_rate if args.baseline == "moving-average" else None,
         "eval_freq": args.eval_freq,
         "eval_episodes": args.eval_episodes,
@@ -302,9 +344,9 @@ def train(args):
             "joint mask from CentralizedWarehouse.action_masks() (product of the per-drone "
             "masks, row-major); invalid logits set to -inf for sampling, evaluation, "
             "log pi and entropy" if args.action_mask else None),
-        "algorithm": ("REINFORCE with time-step baseline (PyTorch)"
-                      if args.baseline == "moving-average"
-                      else "REINFORCE with state-value baseline (PyTorch)"),
+        "algorithm": {"moving-average": "REINFORCE with time-step baseline (PyTorch)",
+                      "value": "REINFORCE with state-value baseline (PyTorch)",
+                      "batch-mean": "REINFORCE with batch-mean baseline (PyTorch)"}[args.baseline],
         "torch_version": torch.__version__,
         "python_version": platform.python_version(),
     }
@@ -320,11 +362,11 @@ def train(args):
     policy = PolicyNetwork(env.observation_space.shape[0], int(env.action_space.n),
                            config["hidden_size"])
     optimizer = torch.optim.Adam(policy.parameters(), lr=args.learning_rate)
+    value_baseline = baseline = None
     if args.baseline == "value":
         value_baseline = ValueBaseline(env.observation_space.shape[0], config["hidden_size"],
                                        args.learning_rate)
-    else:
-        value_baseline = None
+    elif args.baseline == "moving-average":
         baseline = TimeStepBaseline(args.max_steps, args.baseline_rate)
     get_masks = env.get_wrapper_attr("action_masks") if args.action_mask else None
     agents = {prefix: PolicyAgent(policy, args.eval_policy,
@@ -373,78 +415,108 @@ def train(args):
             best_reward = result["reward"]
             save_policy(policy, output_dir / "best_model.pt", config, value_baseline)
 
+    def update(batch):
+        """One policy update on finished episodes; returns (loss, value losses)."""
+        for episode in batch:
+            episode["returns"] = discounted_returns(episode["rewards"], config["gamma"])
+            episode["observations"] = torch.as_tensor(np.asarray(episode["observations"]))
+            episode["masks"] = (None if get_masks is None
+                                else torch.as_tensor(np.asarray(episode["masks"])))
+        if args.baseline == "batch-mean":
+            baselines = batch_mean_baseline([episode["returns"] for episode in batch])
+        elif value_baseline is not None:
+            baselines = [value_baseline.values(episode["observations"]) for episode in batch]
+        else:
+            baselines = [baseline.values(len(episode["returns"])) for episode in batch]
+        losses = []
+        for episode, baseline_values in zip(batch, baselines):
+            losses.append(episode_loss(policy, episode["observations"],
+                                       torch.as_tensor(episode["actions"]),
+                                       episode["returns"], baseline_values, config["gamma"],
+                                       episode["masks"], args.entropy_coef))
+        loss = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        value_losses = []
+        for episode in batch:
+            if baseline is not None:
+                baseline.update(episode["returns"])
+            if value_baseline is not None:
+                value_losses.append(value_baseline.update(episode["observations"],
+                                                          episode["returns"]))
+            else:
+                value_losses.append(float("nan"))
+        return loss, value_losses
+
+    def log_episode(episode, loss, value_loss):
+        with torch.no_grad():
+            entropy = float(policy.distribution(episode["observations"], episode["masks"])
+                            .entropy().mean())
+        rewards, info, steps = episode["rewards"], episode["info"], episode["timesteps"]
+        returns = episode["returns"]
+        episode_return = float(sum(rewards))
+        shaping_returns = discounted_returns(episode["shaping"], config["gamma"])
+        env_returns = returns - shaping_returns
+        if value_baseline is not None:
+            writer.add_scalar("train/value_loss", value_loss, steps)
+        writer.add_scalar("rollout/episode_return", episode_return, steps)
+        writer.add_scalar("rollout/unshaped_return", info["episode_unshaped_reward"], steps)
+        writer.add_scalar("rollout/episode_length", len(rewards), steps)
+        writer.add_scalar("warehouse/deliveries", info["deliveries"], steps)
+        writer.add_scalar("warehouse/blocked_moves", info["episode_blocked_moves"], steps)
+        writer.add_scalar("warehouse/success", float(info["success"]), steps)
+        writer.add_scalar("train/loss", loss.item(), steps)
+        writer.add_scalar("train/entropy", entropy, steps)
+        episode_log.writerow((steps, episode["number"], round(episode_return, 4),
+                              round(info["episode_unshaped_reward"], 4), len(rewards),
+                              int(info["episode_requested_pickup"]),
+                              round(shaping_returns[0], 4), round(env_returns[0], 4),
+                              round(float(np.abs(shaping_returns).mean()), 4),
+                              round(float(np.abs(env_returns).mean()), 4),
+                              round(shaping_returns[0] + episode["start_potential"], 6),
+                              info["deliveries"], info["episode_blocked_moves"],
+                              int(info["success"]), round(loss.item(), 4),
+                              round(value_loss, 4), round(entropy, 4),
+                              round(time.perf_counter() - start, 1)))
+
     try:
         timesteps = 0
         episodes = 0
+        batch = []
         observation, _ = env.reset(seed=args.seed)
         while timesteps < args.total_timesteps:
-            observations, actions, masks, rewards, shaping = [], [], [], [], []
-            start_potential = initial_potential(env)
+            episode = {"observations": [], "actions": [], "masks": [], "rewards": [],
+                       "shaping": [], "start_potential": initial_potential(env)}
             while True:
                 mask = None if get_masks is None else get_masks()
                 with torch.no_grad():
                     action = int(policy.distribution(torch.as_tensor(observation), mask).sample())
-                observations.append(observation)
-                actions.append(action)
-                masks.append(mask)
+                episode["observations"].append(observation)
+                episode["actions"].append(action)
+                episode["masks"].append(mask)
                 observation, reward, terminated, truncated, info = env.step(action)
-                rewards.append(reward)
-                shaping.append(step_shaping(info))
+                episode["rewards"].append(reward)
+                episode["shaping"].append(step_shaping(info))
                 timesteps += 1
                 if timesteps % args.eval_freq == 0:
                     evaluate_now(timesteps, episodes)
                 if terminated or truncated or timesteps >= args.total_timesteps:
                     break
-            if not (terminated or truncated):
-                break  # the step budget ended mid-episode; no return to learn from
-
-            returns = discounted_returns(rewards, config["gamma"])
-            observation_batch = torch.as_tensor(np.asarray(observations))
-            action_batch = torch.as_tensor(actions)
-            mask_batch = None if get_masks is None else torch.as_tensor(np.asarray(masks))
-            if value_baseline is None:
-                baseline_values = baseline.values(len(returns))
-            else:
-                baseline_values = value_baseline.values(observation_batch)
-            loss = reinforce_loss(policy, observation_batch, action_batch, returns,
-                                  baseline_values, config["gamma"], mask_batch)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            if value_baseline is None:
-                baseline.update(returns)
-                value_loss = float("nan")
-            else:
-                value_loss = value_baseline.update(observation_batch, returns)
-                writer.add_scalar("train/value_loss", value_loss, timesteps)
-            with torch.no_grad():
-                entropy = float(policy.distribution(observation_batch, mask_batch)
-                                .entropy().mean())
-
-            episodes += 1
-            episode_return = float(sum(rewards))
-            shaping_returns = discounted_returns(shaping, config["gamma"])
-            env_returns = returns - shaping_returns
-            writer.add_scalar("rollout/episode_return", episode_return, timesteps)
-            writer.add_scalar("rollout/unshaped_return", info["episode_unshaped_reward"],
-                              timesteps)
-            writer.add_scalar("rollout/episode_length", len(rewards), timesteps)
-            writer.add_scalar("warehouse/deliveries", info["deliveries"], timesteps)
-            writer.add_scalar("warehouse/blocked_moves", info["episode_blocked_moves"], timesteps)
-            writer.add_scalar("warehouse/success", float(info["success"]), timesteps)
-            writer.add_scalar("train/loss", loss.item(), timesteps)
-            writer.add_scalar("train/entropy", entropy, timesteps)
-            episode_log.writerow((timesteps, episodes, round(episode_return, 4),
-                                  round(info["episode_unshaped_reward"], 4), len(rewards),
-                                  int(info["episode_requested_pickup"]),
-                                  round(shaping_returns[0], 4), round(env_returns[0], 4),
-                                  round(float(np.abs(shaping_returns).mean()), 4),
-                                  round(float(np.abs(env_returns).mean()), 4),
-                                  round(shaping_returns[0] + start_potential, 6),
-                                  info["deliveries"], info["episode_blocked_moves"],
-                                  int(info["success"]), round(loss.item(), 4),
-                                  round(value_loss, 4), round(entropy, 4),
-                                  round(time.perf_counter() - start, 1)))
+            if terminated or truncated:
+                episodes += 1
+                episode.update(info=info, timesteps=timesteps, number=episodes)
+                batch.append(episode)
+            # the step budget may end mid-episode: that episode has no return to learn
+            # from, and the finished episodes of a last, smaller batch are still used
+            budget_left = timesteps < args.total_timesteps
+            if batch and (len(batch) == args.batch_episodes or not budget_left):
+                loss, value_losses = update(batch)
+                for finished, value_loss in zip(batch, value_losses):
+                    log_episode(finished, loss, value_loss)
+                batch = []
+            if not budget_left:
+                break
             observation, _ = env.reset()
 
         save_policy(policy, output_dir / "final_model.pt", config, value_baseline)

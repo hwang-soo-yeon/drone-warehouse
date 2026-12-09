@@ -169,11 +169,13 @@ def joint_action(actions, action_count=len(Action)):
     return index
 
 
-def run_episode(env, seed, check_mask=False):
+def run_episode(env, seed, check_mask=False, requested_box_id=None):
     """Run one episode with the rule policy; return the same totals as train.run_episode
     plus the step of every delivery. With ``check_mask`` every joint action must be
-    valid under ``action_masks()``."""
-    env.reset(seed=seed)
+    valid under ``action_masks()``; ``requested_box_id`` sets the first request, as
+    ``train.py evaluate --request-boxes`` does."""
+    options = {"requested_box_id": requested_box_id} if requested_box_id is not None else None
+    env.reset(seed=seed, options=options)
     warehouse = env.unwrapped
     policy = RulePolicy(warehouse)
     get_masks = env.get_wrapper_attr("action_masks")
@@ -233,11 +235,17 @@ def parse_args():
                         help="run the environment as masked training runs do (no extra "
                              "invalid-action penalty) and check that every action is valid")
     parser.add_argument("--episodes", type=positive_int, default=20)
+    parser.add_argument("--request-boxes", type=positive_int, nargs="+",
+                        help="run the episodes once per box ID as the initial request "
+                             "(requires random starts and one active request)")
     parser.add_argument("--seed", type=int, default=10_042, help="seed of the first episode")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="write config.json and episodes.csv here")
     args = parser.parse_args()
     check_environment_arguments(parser, args)
+    if args.request_boxes and (args.start_mode != "random"
+                               or environment_config(args, False)["request_queue_size"] != 1):
+        parser.error("--request-boxes requires random starts and one active request")
     return args
 
 
@@ -252,15 +260,23 @@ def main():
                   "cell, fewest-actions paths; lower-numbered drone has priority",
         "python_version": platform.python_version(),
     }
+    if args.request_boxes:
+        config["request_boxes"] = args.request_boxes
+    boxes = args.request_boxes or [None]
     env = make_env(config)
     try:
-        results = [run_episode(env, args.seed + i, args.action_masking)
-                   for i in range(args.episodes)]
+        runs = [(box, args.seed + i, run_episode(env, args.seed + i, args.action_masking, box))
+                for box in boxes for i in range(args.episodes)]
     finally:
         env.close()
-    for i, result in enumerate(results):
-        print(f"seed {args.seed + i}: {result}")
+    for box, seed, result in runs:
+        label = f"seed {seed}" if box is None else f"seed {seed}, initial request box {box}"
+        print(f"{label}: {result}")
+    results = [result for _, _, result in runs]
     summary = summarize(results)
+    if args.request_boxes:
+        summary["by_request_box"] = {box: summarize([r for b, _, r in runs if b == box])
+                                     for box in args.request_boxes}
     print(json.dumps(summary, indent=2))
     if args.output_dir:
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -268,11 +284,12 @@ def main():
                                                      encoding="utf-8")
         with open(args.output_dir / "episodes.csv", "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            writer.writerow(("seed", "reward", "length", "deliveries", "blocked_moves",
-                             "success", "delivery_steps"))
-            for i, r in enumerate(results):
-                writer.writerow((args.seed + i, r["reward"], r["length"], r["deliveries"],
-                                 r["blocked_moves"], r["success"],
+            box_column = ("request_box",) if args.request_boxes else ()
+            writer.writerow(("seed", *box_column, "reward", "length", "deliveries",
+                             "blocked_moves", "success", "delivery_steps"))
+            for box, seed, r in runs:
+                writer.writerow((seed, *((box,) if args.request_boxes else ()), r["reward"],
+                                 r["length"], r["deliveries"], r["blocked_moves"], r["success"],
                                  " ".join(map(str, r["delivery_steps"]))))
         (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n",
                                                       encoding="utf-8")
