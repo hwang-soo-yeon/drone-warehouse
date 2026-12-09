@@ -240,8 +240,8 @@ class NormalizeObservation(gym.ObservationWrapper):
     direction, carried shelf ID and delivery flag by the grid width - 1,
     height - 1, 1, 3, shelf count and 1; shelf x, y, request flag and carrier
     by width - 1, height - 1, 1 and drone count; the step, inactivity and
-    delivery counters by their limits; the optional request features (offsets
-    already in [-1, 1], carrying flag) and action mask by 1. Entries equal to
+    delivery counters by their limits; the optional request and task-target
+    features (offsets already in [-1, 1], flags) and action mask by 1. Entries equal to
     -1 mark a limit that is switched off (or an offset of -1, which is already
     scaled); they are kept at -1.
     """
@@ -262,6 +262,9 @@ class NormalizeObservation(gym.ObservationWrapper):
                    getattr(warehouse, "target_deliveries", None) or 1]
         if centralized.include_request_features:
             bounds += [1, 1, 1] * warehouse.n_agents
+        if getattr(centralized, "include_task_target_features", False):
+            # offset to the task target (already in [-1, 1]) and three phase flags
+            bounds += [1] * 5 * warehouse.n_agents
         if centralized.include_action_mask:
             bounds += [1] * centralized.action_space.n
         self.bounds = np.asarray(bounds, dtype=np.float32)

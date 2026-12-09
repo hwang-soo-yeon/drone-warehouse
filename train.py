@@ -26,6 +26,11 @@ from training_wrappers import (CostScale, NormalizeObservation, PotentialShaping
 
 GAMMA = 0.99
 DEMO_LAYOUT = "X.X\n...\n.g."
+DEMO_LAYOUTS = {
+    "demo": DEMO_LAYOUT,
+    "demo-5x5": ".....\n.X.X.\n.....\n.....\n..g..",
+    "barrier": "X.X\n...\nXXX\n...\n.g.",
+}
 
 
 class EpisodeStatistics(gym.Wrapper):
@@ -145,7 +150,9 @@ def make_env(config, render_mode=None, observe_action_mask=None):
     if config.get("shaping_scale", 0.0) > 0:
         env = PotentialShaping(env, config["shaping_scale"], config.get("gamma", GAMMA))
     env = CentralizedWarehouse(env, include_action_mask=observe_action_mask,
-                               include_request_features=config.get("request_features", False))
+                               include_request_features=config.get("request_features", False),
+                               include_task_target_features=config.get("task_target_features",
+                                                                       False))
     if config.get("normalize_obs", False):
         env = NormalizeObservation(env)
     return EpisodeStatistics(env)
@@ -311,8 +318,11 @@ def add_environment_arguments(parser):
     """Environment, reward and observation options shared by train.py and train_reinforce.py."""
     parser.add_argument("--drones", type=int, choices=(1, 2, 3), default=1,
                         help="number of drones (default: 1)")
-    parser.add_argument("--layout", choices=("tiny", "demo"), default="tiny",
-                        help="demo uses a 3x3 warehouse with two boxes and one active request")
+    parser.add_argument("--layout", choices=("tiny", *DEMO_LAYOUTS), default="tiny",
+                        help="demo (3x3), demo-5x5 and barrier are small maps with one active "
+                             "request")
+    parser.add_argument("--request-pool", type=positive_int, nargs="+",
+                        help="limit requests to these box IDs on random starts")
     parser.add_argument("--layout-string", default=None,
                         help="custom warehouse map passed to the environment's layout argument "
                              "(X shelf, . aisle, g goal; rows separated by \\n); one active "
@@ -326,6 +336,8 @@ def add_environment_arguments(parser):
                         help="uniform charges a base cost of 0.01 for every action")
     parser.add_argument("--request-features", action="store_true",
                         help="include the offset to the requested box and whether the drone carries it")
+    parser.add_argument("--task-target-features", action="store_true",
+                        help="include the direction and phase for pickup, delivery, or unloading")
     parser.add_argument("--start-mode", choices=START_MODES, default="random",
                         help="across-corridor starts loaded on the aisle opposite the requested shelf")
     parser.add_argument("--cost-scale", type=non_negative_float, default=1.0,
@@ -344,17 +356,19 @@ def add_environment_arguments(parser):
 
 def check_environment_arguments(parser, args):
     loaded_start = args.start_mode != "random"
-    if args.layout == "demo" and args.start_mode == "across-corridor":
-        parser.error("--layout demo has no aisle opposite a storage cell for across-corridor starts")
+    if args.layout in DEMO_LAYOUTS and args.start_mode == "across-corridor":
+        parser.error(f"--layout {args.layout} has no suitable across-corridor starts")
+    if loaded_start and args.request_pool is not None:
+        parser.error("--request-pool requires --start-mode random")
     if args.layout_string is not None:
         args.layout_string = args.layout_string.replace("\\n", "\n")
         if args.layout != "tiny":
             parser.error("--layout-string replaces --layout; do not combine them")
         if args.start_mode == "across-corridor":
             parser.error("--layout-string supports random, easy, adjacent and two-step starts")
-    if (args.layout == "demo" or args.layout_string is not None) and args.column_height is not None:
+    small_map = args.layout in DEMO_LAYOUTS or args.layout_string is not None
+    if small_map and args.column_height is not None:
         parser.error("--column-height applies to the tiny layout only")
-    small_map = args.layout == "demo" or args.layout_string is not None
     if args.target_deliveries is None:
         args.target_deliveries = 1 if loaded_start or small_map else 3
     if loaded_start and (args.drones != 1 or args.target_deliveries != 1):
@@ -365,8 +379,8 @@ def environment_config(args, action_masking):
     """Run-configuration entries read by ``make_env``."""
     loaded_start = args.start_mode != "random"
     layout = getattr(args, "layout_string", None)
-    if layout is None and args.layout == "demo":
-        layout = DEMO_LAYOUT
+    if layout is None:
+        layout = DEMO_LAYOUTS.get(args.layout)
     return {
         "env_id": f"rware-tiny-{args.drones}ag-v2",
         "layout_name": "custom" if getattr(args, "layout_string", None) else args.layout,
@@ -376,11 +390,13 @@ def environment_config(args, action_masking):
         "action_cost_mode": args.action_cost_mode,
         "start_mode": args.start_mode,
         "request_queue_size": 1 if loaded_start or layout is not None else 2,
+        "request_pool": getattr(args, "request_pool", None),
         "target_deliveries": args.target_deliveries,
         "max_steps": args.max_steps,
         "reward_type": "INDIVIDUAL (summed for the team)",
         "action_masking": action_masking,
         "request_features": args.request_features,
+        "task_target_features": getattr(args, "task_target_features", False),
         "penalize_invalid_actions": not action_masking,
         "cost_scale": args.cost_scale,
         "normalize_obs": args.normalize_obs,
