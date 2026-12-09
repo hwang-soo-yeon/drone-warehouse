@@ -744,6 +744,71 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   why the greedy one loops (for example, which states make TOGGLE_LOAD the
   most probable action).
 
+## Barrier layout (two full shelf rows): random and rule-based reference
+
+- Layout proposed by OSKAR, not in upstream yet, built with the
+  environment's `layout` argument only (new `--layout-string`; environment
+  code unchanged):
+
+  ```text
+  XXX    row 0: shelves 1-3
+  ...    row 1
+  XXX    row 2: shelves 4-6
+  ...    row 3
+  .g.    row 4: goal at (1, 4)
+  ```
+
+  Shelf rows 0 and 2 span the whole width. A loaded drone cannot enter a
+  shelf cell at ground level, so a shelf from row 0 reaches the goal only by
+  ASCEND, flying over row 2 at z = 1, and DESCEND. Shelves in row 2 can be
+  carried straight down.
+- Settings as the 3×3 K = 3 runs: `--action-mode compass`,
+  `--action-cost-mode uniform`, masking, `--request-features`, one drone,
+  random starts, one active request, K = 3, N = 500
+  (`runs/barrier-env-args.txt`).
+- New options: `rule_policy.py --ground-only` plans without ASCEND/DESCEND
+  (the drone waits when no ground path exists). Each episode records its
+  requests with the shelf's row at request time, because delivered shelves
+  are put back in another free storage cell (rows 0 and 2 only) and an ID
+  does not fix the row (`requests_by_row` in the summaries;
+  `random_policy.py --by-request`). Defaults are unchanged: the earlier
+  random and rule outputs reproduce exactly.
+- Random policy: 2,000 episodes, seeds as before;
+  `runs/random-policy/barrier-*.json`. Rule policy: `--request-boxes 1 2 3 4
+  5 6 --episodes 20 --seed 100000`; `runs/rule-barrier-*-boxes`.
+
+| Policy | Episodes | Episodes with ≥ 1 delivery | Episodes with all K = 3 deliveries | Deliveries per episode | Mean length | Blocked moves per episode | Mean reward |
+|---|---|---|---|---|---|---|---|
+| Random, mask off | 2,000 | 367 (18.4%, 95% CI 16.7-20.1) | 0 (0%) | 0.19 | 500.0 | 160.3 | -46.58 |
+| Random, mask on | 2,000 | 512 (25.6%, 23.7-27.6) | 1 (0.05%) | 0.28 | 500.0 | 0.0 | -2.22 |
+| Rule-based, first request box 1 / 2 / 3 (row 0) | 20 each | 20 each | 20 each | 3.0 | 37.7 / 35.1 / 37.7 | 0.0 | 29.6 |
+| Rule-based, first request box 4 / 5 / 6 (row 2) | 20 each | 20 each | 20 each | 3.0 | 30.7 / 28.2 / 30.6 | 0.0 | 29.7 |
+| Rule-based ground only, first request box 1-3 (row 0) | 60 | 0 | 0 | 0.0 | 500 | 0.0 | -5.00 |
+| Rule-based ground only, first request box 4-6 (row 2) | 60 | 60 | 21 (7 per box) | 1.85 | 333 | 0.0 | 15.17 |
+
+Requests by the row of the requested shelf (all requests of the episodes,
+including the one made after the last delivery, which is never served):
+
+| Policy | Row 0 requested / delivered | Row 2 requested / delivered |
+|---|---|---|
+| Random, mask off | 1,195 / 140 (11.7%) | 1,188 / 243 (20.5%) |
+| Random, mask on | 1,308 / 231 (17.7%) | 1,247 / 324 (26.0%) |
+| Rule-based | 222 / 150 | 258 / 210 |
+| Rule-based ground only | 117 / **0** | 114 / 111 |
+
+- Result: the ground-only rule policy never delivers a row-0 shelf (0 of
+  117 requests); every row-2 request it reaches is delivered (the 3 open
+  ones are requests made after the third delivery). Each of its 99 failed
+  episodes ends waiting on a row-0 request; it completes K = 3 only when the
+  three requests happen to be in row 2 (21 of 60 episodes starting with a
+  row-2 request). The full rule policy completes every episode, with about
+  7 more steps when the first request is in row 0 (the layer changes and the
+  longer path). So the map does require flying over a shelf row.
+- Chance is much lower than on the 3×3 map: with masking a random policy
+  delivers at least once in 25.6% of episodes (3×3: 70.9%) and completes
+  K = 3 once in 2,000 (3×3: 3.6%). It also delivers row-0 shelves less
+  often than row-2 shelves (17.7% against 26.0% with masking).
+
 ## Template for the next run
 
 ```text
