@@ -48,8 +48,7 @@ def run(config, episodes, seed, action_mask):
                          "requested_pickup": int(info["episode_requested_pickup"]),
                          "blocked_moves": info["episode_blocked_moves"],
                          "reward": info["episode_unshaped_reward"], "length": steps,
-                         "invalid_actions": invalid, "requests": info["episode_requests"],
-                         "delivered_requests": info["episode_delivered_requests"]})
+                         "invalid_actions": invalid, "requests": info["episode_requests"]})
     finally:
         env.close()
     return rows
@@ -93,7 +92,8 @@ def parse_args():
     parser.add_argument("--action-mask", action="store_true",
                         help="draw uniformly from the valid joint actions only")
     parser.add_argument("--by-request", action="store_true",
-                        help="also count requests and deliveries per requested shelf ID")
+                        help="also count requests and deliveries per requested shelf ID "
+                             "and per row of the shelf when requested")
     parser.add_argument("--output", type=Path, default=None, help="write the summary JSON here")
     args = parser.parse_args()
     check_environment_arguments(parser, args)
@@ -114,6 +114,7 @@ def main():
     if args.by_request:
         from rule_policy import request_counts
         summary["requests_by_shelf"] = request_counts(rows)
+        summary["requests_by_row"] = request_counts(rows, "row")
     text = json.dumps(summary, indent=2)
     print(text)
     if args.output:

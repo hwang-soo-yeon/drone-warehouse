@@ -32,10 +32,11 @@ class EpisodeStatistics(gym.Wrapper):
     """Attach delivery, blocking and unshaped-reward totals to each episode's final info.
 
     ``episode_requested_pickup`` is True when a drone carried a requested shelf at
-    the end of any step of the episode. ``episode_requests`` lists the IDs of the
-    shelves requested during the episode in the order they were requested, and
-    ``episode_delivered_requests`` those that were delivered (a request leaves
-    the queue only when it is delivered).
+    the end of any step of the episode. ``episode_requests`` lists the requests
+    of the episode in the order they were made, each as {"shelf": shelf ID,
+    "row": the shelf's row when it was requested, "delivered": bool}; a request
+    leaves the queue only when it is delivered. (Shelves can be put back in
+    another storage cell, so an ID does not fix the row.)
     """
 
     def reset(self, **kwargs):
@@ -43,10 +44,21 @@ class EpisodeStatistics(gym.Wrapper):
         self.unshaped_reward = 0.0
         self.requested_pickup = False
         result = self.env.reset(**kwargs)
-        self.queue = [shelf.id for shelf in self.unwrapped.request_queue]
-        self.requests = list(self.queue)
-        self.delivered_requests = []
+        self.requests = []
+        self.active = {}
+        self._track_requests()
         return result
+
+    def _track_requests(self):
+        queue = self.unwrapped.request_queue
+        current = {shelf.id for shelf in queue}
+        for shelf in [shelf for shelf in self.active if shelf not in current]:
+            self.requests[self.active.pop(shelf)]["delivered"] = True
+        for shelf in queue:
+            if shelf.id not in self.active:
+                self.active[shelf.id] = len(self.requests)
+                self.requests.append({"shelf": shelf.id, "row": int(shelf.y),
+                                      "delivered": False})
 
     def step(self, action):
         observation, reward, terminated, truncated, info = self.env.step(action)
@@ -56,18 +68,14 @@ class EpisodeStatistics(gym.Wrapper):
         requested = set(warehouse.request_queue)
         self.requested_pickup |= any(agent.carrying_shelf in requested
                                      for agent in warehouse.agents)
-        queue = [shelf.id for shelf in warehouse.request_queue]
-        self.delivered_requests += [shelf for shelf in self.queue if shelf not in queue]
-        self.requests += [shelf for shelf in queue if shelf not in self.queue]
-        self.queue = queue
+        self._track_requests()
         if terminated or truncated:
             info = dict(info)
             info["deliveries"] = warehouse.deliveries_completed
             info["episode_blocked_moves"] = self.blocked_moves
             info["episode_unshaped_reward"] = self.unshaped_reward
             info["episode_requested_pickup"] = self.requested_pickup
-            info["episode_requests"] = list(self.requests)
-            info["episode_delivered_requests"] = list(self.delivered_requests)
+            info["episode_requests"] = [dict(request) for request in self.requests]
             info["success"] = terminated
         return observation, reward, terminated, truncated, info
 

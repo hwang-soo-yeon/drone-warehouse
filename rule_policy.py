@@ -207,7 +207,6 @@ def run_episode(env, seed, check_mask=False, requested_box_id=None, ground_only=
                 "requested_pickup": info["episode_requested_pickup"],
                 "delivery_steps": delivery_steps,
                 "requests": info["episode_requests"],
-                "delivered_requests": info["episode_delivered_requests"],
             }
 
 
@@ -231,15 +230,16 @@ def summarize(results):
     }
 
 
-def request_counts(results):
-    """{shelf ID: {"requested": n, "delivered": m}} over all requests of the episodes."""
+def request_counts(results, key="shelf"):
+    """{shelf ID (or row with key="row"): {"requested": n, "delivered": m}} over all
+    requests of the episodes; the row is the shelf's row when it was requested."""
     counts = {}
     for result in results:
-        for shelf in result["requests"]:
-            counts.setdefault(shelf, {"requested": 0, "delivered": 0})["requested"] += 1
-        for shelf in result["delivered_requests"]:
-            counts[shelf]["delivered"] += 1
-    return {shelf: counts[shelf] for shelf in sorted(counts)}
+        for request in result["requests"]:
+            entry = counts.setdefault(request[key], {"requested": 0, "delivered": 0})
+            entry["requested"] += 1
+            entry["delivered"] += request["delivered"]
+    return {value: counts[value] for value in sorted(counts)}
 
 
 def positive_int(value):
@@ -302,6 +302,7 @@ def main():
     results = [result for _, _, result in runs]
     summary = summarize(results)
     summary["requests_by_shelf"] = request_counts(results)
+    summary["requests_by_row"] = request_counts(results, "row")
     if args.request_boxes:
         summary["by_request_box"] = {box: summarize([r for b, _, r in runs if b == box])
                                      for box in args.request_boxes}

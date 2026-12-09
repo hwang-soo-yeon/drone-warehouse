@@ -239,8 +239,11 @@ def test_ground_only_rule_policy_fails_exactly_on_the_top_row(box, top_row):
     try:
         for seed in range(3):
             default = run_episode(env, seed, check_mask=True, requested_box_id=box)
-            assert default["success"] and default["requests"][0] == box
-            assert default["delivered_requests"] == [box]
+            assert default["success"]
+            # the delivered request is replaced before the episode ends
+            first, replacement = default["requests"]
+            assert first == {"shelf": box, "row": 0 if top_row else 2, "delivered": True}
+            assert replacement["shelf"] != box and not replacement["delivered"]
             ground = run_episode(env, seed, check_mask=True, requested_box_id=box,
                                  ground_only=True)
             assert ground["success"] is not top_row
@@ -256,7 +259,8 @@ def test_episode_statistics_list_requests_in_order():
         result = run_episode(env, 7)
         assert result["deliveries"] == 3
         assert len(result["requests"]) == 4  # three delivered plus the replacement
-        assert result["delivered_requests"] == result["requests"][:3]
+        assert [r["delivered"] for r in result["requests"]] == [True, True, True, False]
+        assert all(r["row"] in (0, 2) for r in result["requests"])
     finally:
         env.close()
 
