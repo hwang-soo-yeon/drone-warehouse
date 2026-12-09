@@ -877,6 +877,32 @@ including the one made after the last delivery, which is never served):
   K = 3 once in 2,000 (3×3: 3.6%). It also delivers row-0 shelves less
   often than row-2 shelves (17.7% against 26.0% with masking).
 
+## Barrier layout with K = 1: random and rule-based reference
+
+- Same layout and settings as above, but K = 1 (`--target-deliveries 1`,
+  `runs/barrier-k1-env-args.txt`): an episode succeeds with one delivery of
+  the requested shelf, so a learner sees many more successful episodes.
+- Random policy: 2,000 episodes as before,
+  `runs/random-policy/barrier-compass-uniform-k1-*.json`. Rule policy:
+  `--request-boxes 1 2 3 4 5 6 --episodes 20 --seed 100000`,
+  `runs/rule-barrier-*-k1-n500-boxes`. Rows are those of the first (and
+  only served) request. (`random_policy.py` now records a custom layout and
+  adds `first_request_by_row` with `--by-request`; before, the summary said
+  layout "tiny". The K = 3 numbers above are unchanged by the rerun.)
+
+| Policy | Success, first request in row 0 (shelves 1-3) | Success, first request in row 2 (shelves 4-6) | Success, all | Mean length | Mean reward |
+|---|---|---|---|---|---|
+| Random, mask off | 138 / 1,012 (13.6%, 95% CI 11.7-15.9) | 220 / 988 (22.3%, 19.8-25.0) | 358 / 2,000 (17.9%) | 451 | -41.88 |
+| Random, mask on | 187 / 1,012 (18.5%, 16.2-21.0) | 320 / 988 (32.4%, 29.5-35.4) | 507 / 2,000 (25.4%) | 429 | -1.75 |
+| Rule-based | 60 / 60 (10.9, 9.5, 11.2 steps for boxes 1, 2, 3) | 60 / 60 (6.0, 4.6, 6.3 steps) | 120 / 120 | 8.1 | 9.92 |
+| Rule-based ground only | **0 / 60** | 60 / 60 (as above) | 60 / 120 | 253 | 2.47 |
+
+- Result: one delivery takes the rule policy about 5 more steps when the
+  shelf is in row 0 (up, over row 2, down). Ground only, it never delivers a
+  row-0 shelf and is unchanged on row 2. A random policy with masking
+  succeeds in 18.5% of the row-0 episodes, so ASCEND-over-the-row paths do
+  occur by chance, a little over half as often as row-2 deliveries.
+
 ## Template for the next run
 
 ```text
