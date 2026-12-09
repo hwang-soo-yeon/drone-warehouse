@@ -744,6 +744,74 @@ needed. DQN runs are logged in [EXPERIMENTS_DQN.md](EXPERIMENTS_DQN.md).
   why the greedy one loops (for example, which states make TOGGLE_LOAD the
   most probable action).
 
+## OSKAR's K = 3 setting with REINFORCE: setting B for 1,000,000 steps, seeds 42, 43, 44
+
+- Evaluation standard from here on: for REINFORCE the main measure is the
+  sampled policy (`--policy sample`, the policy as it is trained); greedy
+  results are always reported next to it. DQN stays greedy.
+- New option: `train_reinforce.py --best-by sample` keeps as best model the
+  checkpoint with the highest mean reward of the sampled policy, evaluated
+  on `--sample-eval-episodes` episodes (default 20; seeds seed + 10000 + i,
+  the same as the greedy checkpoint evaluation). Results go to
+  `evaluations_sample.csv`. The default (`--best-by eval`) keeps the old
+  behaviour; training is identical either way (tested).
+- Why 1,000,000 steps: the 500,000-step run B was still improving at the
+  end. Over the second half, the K = 3 rate rose by 3.5 percentage points
+  per 100 episodes (linear fit on 100-episode windows, p = 0.007); third
+  quarter 28.8%, last quarter 35.2% (p = 0.12). The mean length of
+  successful episodes stayed at 355-378 steps, and entropy fell slightly.
+- Runs: `runs/one-drone-reinforce-demo-k3-1m-B-seed{42,43,44}`, arguments in
+  `runs/k3-1m-args.txt`: environment as before, `--learning-rate 0.0001
+  --entropy-coef 0.01 --best-by sample --sample-eval-episodes 20`,
+  1,000,000 steps, moving-average baseline.
+- Evaluation: `train_reinforce.py evaluate RUN --model best --request-boxes
+  1 2 --episodes 20 --seed 100000`, with `--policy sample` and greedy
+  (logs `runs/eval-k3-1m-seed*-best-*.log`). Per episode I also recorded
+  the first box picked up and the actions taken.
+
+| Seed | Sampled, best: K = 3 box 1 / box 2 (of 20) | Sampled: deliveries per episode, box 1 / box 2 | Sampled: first pickup is the requested box, box 1 / box 2 (of 20) | Sampled: mean length of successful episodes, box 1 / box 2 | Greedy, best: K = 3 box 1 / box 2 | Greedy: first box picked up | Best checkpoint (sampled checkpoint success) |
+|---|---|---|---|---|---|---|---|
+| 42 | **10 / 13** | 2.30 / 2.40 | 14 / 6 | 307 / 353 | 0 / 0 | box 1 in 40 of 40 | 485,000 (80%) |
+| 43 | **3 / 5** | 1.55 / 1.80 | 8 / 8 | 251 / 397 | 0 / 0 | box 1 or 2, 9/11 and 5/15 | 410,000 (40%) |
+| 44 | **11 / 12** | 2.20 / 2.55 | 9 / 11 | 313 / 272 | 0 / 0 | box 2 in 40 of 40 | 790,000 (85%) |
+| All | **54 / 120 (45%)** | | 37 / 120 | | 0 / 120 | | |
+| B, 500,000 steps (final, sampled) | 8 / 9 | 2.05 / 2.15 | | 309-332 | 0 / 0 (best) | | |
+| Masked random policy | 3.6% | 0.98 | | | | | |
+| DQN best model (OSKAR) | | | | | 20 / 20 | | 390,000 |
+
+Training curves (tenths of training):
+
+| Seed | K = 3 rate, tenths 1 → 10 | Mean length of K = 3 episodes, tenths 3 → 10 | Entropy, tenths 1 → 10 |
+|---|---|---|---|
+| 42 | 3 23 26 31 42 32 32 28 39 43% | 355 363 368 363 352 338 358 336 | 1.19 1.41 1.36 1.34 1.31 1.33 1.30 1.34 1.35 1.33 |
+| 43 | 1 8 14 11 17 29 32 22 12 14% | 406 402 385 367 374 359 351 370 | 1.23 1.46 1.44 1.45 1.37 1.37 1.42 1.43 1.45 1.46 |
+| 44 | 0 0 22 42 48 43 47 53 53 56% | 344 345 320 313 320 334 314 308 | 0.90 1.05 1.22 1.14 1.11 1.08 1.09 1.08 1.09 1.10 |
+
+- Result (sampled, main measure): the best models complete all three
+  deliveries in 54 of 120 evaluation episodes (45%; seeds 42 and 44:
+  23 of 40 each, seed 43: 8 of 40). That is about 12 times the masked
+  random policy (3.6%), but still far from DQN (40 of 40) and slow: a
+  successful episode takes 250-400 steps, against 25-28 for DQN and the rule
+  policy.
+- Result (greedy): 0 of 120. The greedy best models repeat TOGGLE_LOAD
+  on one box cell for almost the whole episode: 8,576-9,968 of the 10,000
+  actions in 20 episodes.
+- The request still does not decide the first pickup. Sampled, the first
+  box picked up is the requested one in 37 of 120 episodes (31%, below the
+  50% of a random choice between the two boxes). The split hardly depends on
+  the request: seed 42 takes box 1 first in 14 of 20 episodes for both
+  requests. Greedy, seeds 42 and 44 always go to the same box (1 and 2).
+- Curves: seed 44 kept improving to the end (K = 3 rate 56% in the last
+  tenth, successful episodes 344 → 308 steps). Seed 42 has been flat at
+  30-43% since the middle. Seed 43 peaked at 32% and fell back to 14%.
+  Entropy stays at 1.1-1.5 (log 8 ≈ 2.08): the policy remains broad, which
+  explains both the slow sampled episodes and the gap to its argmax.
+- Verdict: twice as many training steps improved the sampled policy
+  (seeds 42 and 44: 23 of 40, against 17 of 40 after 500,000 steps), but
+  it varies a lot between seeds and the greedy policy still fails. The
+  policy completes deliveries largely by trial and error, without using the
+  request. This is the setting used for the barrier layout below.
+
 ## Barrier layout (two full shelf rows): random and rule-based reference
 
 - Layout proposed by OSKAR, not in upstream yet, built with the
