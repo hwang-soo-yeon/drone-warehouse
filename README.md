@@ -280,6 +280,23 @@ See
 [EXPERIMENTS_REINFORCE.md](EXPERIMENTS_REINFORCE.md) for experiment settings
 and results.
 
+# Rule-based reference policy
+
+`rule_policy.py` runs a fixed policy on the same environment and reports
+deliveries, steps per delivery, the environment reward (no shaping) and
+blocked moves. Each drone goes to the nearest requested shelf and picks it
+up, carries it to the nearest goal cell, then puts the delivered shelf down
+in the nearest empty storage cell. Distances and paths use the
+fewest-actions search of `training_wrappers.py` (moves, turns and layer
+changes; a loaded drone cannot enter a shelf cell at ground level). With
+several drones, the lower-numbered drone has priority in a conflict and the
+other waits.
+
+```sh
+python rule_policy.py --drones 1 --target-deliveries 1 --max-steps 100 \
+    --episodes 20 --seed 10042 --output-dir runs/rule-one-drone-k1-n100
+```
+
 # Human Play
 
 We also provide a simple script that allows you to play the environment as a human. This is useful for debugging and understanding the environment dynamics. To play the environment, run the following command:

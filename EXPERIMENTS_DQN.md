@@ -156,6 +156,72 @@ TensorBoard logs are ignored by Git and need separate backup if needed.
   once deliveries after it are in the replay data, and none were.
 - Verdict: failure (no delivery in training or evaluation).
 
+## Final setting, seeds 42, 43, 44
+
+- Runs: `runs/one-drone-dqn-k1-n100-shaping2` (seed 42, reused),
+  `runs/one-drone-dqn-k1-n100-shaping2-seed43`,
+  `runs/one-drone-dqn-k1-n100-shaping2-seed44`. One drone, K = 1, N = 100,
+  `--normalize-obs`, `--shaping-scale 2`, cost scale 1, 200,000 steps,
+  default DQN settings (target update interval 10,000, train frequency 4; the
+  seed 42 config predates these options and used the same defaults).
+- Question: Is the outcome of the final setting the same across seeds?
+- Evaluation: final and best models, greedy, 20 episodes on seeds
+  10042-10061 for every run (the checkpoint evaluations during training use
+  seed + 10,000 as before). A training episode counts as a requested pickup
+  when the drone carried a requested shelf at the end of any step.
+
+| Seed | Evaluation deliveries, final / best model (of 20) | Training deliveries (2,000 episodes) | Episodes with a requested pickup | Training time |
+|---|---|---|---|---|
+| 42 | 0 / 0 | 0 | 26 (1.30%) | 216 s |
+| 43 | 0 / 0 | 0 | 35 (1.75%) | 321 s |
+| 44 | 0 / 0 | 0 | 38 (1.90%) | 319 s |
+| Mean ± std (n = 3) | 0 ± 0 | 0 ± 0 | 1.65% ± 0.31 | |
+
+- Result: every evaluation episode of every model: reward -1.00, 100 steps,
+  no blocked move (a NOOP or turn at 0.01 per step). Seeds 43 and 44 ran in
+  parallel with three other trainings, so their times are not comparable
+  with seed 42. The standard deviation is the sample standard deviation.
+- Verdict: failure for all three seeds (no delivery in training or
+  evaluation). The seed 42 result is not an outlier.
+
+## Rule-based reference policy
+
+- Runs: `runs/rule-one-drone-k1-n100`, `runs/rule-one-drone-k3-n500`,
+  `runs/rule-two-drones-k3-n500`; `rule_policy.py`, no training.
+- Policy: each drone goes to the nearest requested shelf that no drone
+  carries and picks it up, carries it to the nearest goal cell (the delivery
+  happens on arrival), then puts the delivered shelf down in the nearest
+  empty storage cell (not a highway, no stationary shelf), because a drone
+  must be empty to pick up the next request. Distances and paths come from
+  the same fewest-actions search as the shaping (forward moves, quarter
+  turns, layer changes; a loaded drone cannot enter a shelf cell at ground
+  level); among the actions that shorten the path by one, the cheapest is
+  taken. With two drones, decisions are made in drone order: a shelf, goal
+  or storage cell chosen by drone 1 is not chosen by drone 2, and a move of
+  drone 2 into drone 1's next cell, or a swap with drone 1, becomes NOOP.
+- Evaluation: same environment and episode statistics as the RL runs, cost
+  scale 1, no shaping, no observation change; 20 episodes, seeds
+  10042-10061. Reward is the environment reward. Steps per delivery count
+  from the episode start or the previous delivery.
+
+| Setting | Deliveries | Successful episodes | Steps to first delivery | Steps per delivery | Episode length | Reward (mean ± std) | Blocked moves per episode |
+|---|---|---|---|---|---|---|---|
+| 1 drone, K = 1, N = 100 | 20 of 20 | 20 of 20 | 18.2 | 18.2 | 18.2 | 9.20 ± 0.22 | 0 |
+| 1 drone, K = 3, N = 500 | 60 of 60 | 20 of 20 | 18.2 | 26.6 | 79.7 | 26.47 ± 0.67 | 0 |
+| 2 drones, K = 3, N = 500 | 55 of 60 | 18 of 20 | 15.3 | 14.7 | 89.9 | 11.06 ± 44.85 | 49.2 |
+
+- Observation (two drones): the 18 successful episodes took 44.3 steps on
+  average with reward 25.99 ± 0.62. The other two (seeds 10046 and 10049)
+  are deadlocks: the drones meet head-on in adjacent cells on the same
+  layer, each heading for the other's cell. Drone 2 waits by the priority
+  rule, so drone 1's move is blocked on every remaining step (498 and 484
+  blocked moves; 0 and 1 deliveries; reward -129.6 and -117.1). The rule as
+  defined has no way out of this state; a sidestep or layer change for the
+  waiting drone would be a change to the policy.
+- Comparison: with one drone, K = 1, N = 100, the rule policy delivers in
+  every evaluation episode within about 18 steps; no RL run in this log
+  delivered in that setting (see the seed repetitions above).
+
 ## Template for the next run
 
 ```text
