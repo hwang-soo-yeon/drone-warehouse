@@ -89,6 +89,8 @@ def summarize(rows):
         "successes": len(successes),
         "success_rate": len(successes) / len(rows),
         "mean_deliveries": float(np.mean([r["deliveries"] for r in rows])),
+        "episodes_with_delivery": sum(r["deliveries"] > 0 for r in rows),
+        "delivery_rate": sum(r["deliveries"] > 0 for r in rows) / len(rows),
         "success_mean_length": (float(np.mean([r["length"] for r in successes]))
                                 if successes else None),
         "blocked_moves_per_episode": float(np.mean([r["blocked_moves"] for r in rows])),

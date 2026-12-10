@@ -1390,13 +1390,17 @@ than a limit of REINFORCE. Steps of the check:
   boxes 1 and 2, 20 episodes each, `--seed 100000`. Results in
   `runs/multi-drone/barrier-2drones-k3-*.json`.
 
-| Policy | Success | Mean deliveries | Length of successes | Blocked moves per episode | of which drone-blocked | Episodes with a deadlock |
-|---|---|---|---|---|---|---|
-| Random, no mask | 37 / 2,000 (1.8%) | 0.38 | 330.9 | 315.6 | 13.2 | 0 |
-| Random, masked | 80 / 2,000 (4.0%) | 0.62 | 327.7 | 19.6 | 19.6 | 0 |
-| Rule-based | 19 / 40 (box 1: 8 / 20, box 2: 11 / 20) | 1.43 | 29.6 | 260.3 | 260.3 | 21 of 40 |
-| One drone, random masked (reference) | 0 / 2,000 | | | 0 | | |
-| One drone, rule-based (reference) | 40 / 40 | 3.0 | 47.1 | 0 | | 0 |
+| Policy | K = 3 success | At least one delivery | Mean deliveries | Length of successes | Blocked moves per episode | of which drone-blocked | Episodes with a deadlock |
+|---|---|---|---|---|---|---|---|
+| Random, no mask | 37 / 2,000 (1.8%) | 623 / 2,000 (31.2%) | 0.38 | 330.9 | 315.6 | 13.2 | 0 |
+| Random, masked | 80 / 2,000 (4.0%) | 927 / 2,000 (46.4%) | 0.62 | 327.7 | 19.6 | 19.6 | 0 |
+| Rule-based | 19 / 40 (box 1: 8 / 20, box 2: 11 / 20) | 19 / 40 | 1.43 | 29.6 | 260.3 | 260.3 | 21 of 40 |
+| One drone, random, no mask (reference) | 0 / 2,000 | 340 / 2,000 (17.0%) | 0.17 | | 156.1 | | |
+| One drone, random masked (reference) | 0 / 2,000 | 450 / 2,000 (22.5%) | 0.24 | | 0 | | |
+| One drone, rule-based (reference) | 40 / 40 | 40 / 40 | 3.0 | 47.1 | 0 | | 0 |
+
+  The rule policy's failed episodes have no delivery at all: the deadlock
+  starts before the first delivery.
 
 - Random: two drones make K = 3 possible by chance (one drone: 0 of
   2,000); every episode has some drone-blocked moves, but never 10 frozen
@@ -1470,6 +1474,44 @@ than a limit of REINFORCE. Steps of the check:
   failure modes seen before, a loop and (new with two drones) a mutual
   block that the mask cannot prevent. Seeds 43 and 44 were not run, since
   seed 42 failed.
+
+### Input check with two drones (no training)
+
+- `checks/request_input_check.py` now works for any layout and number of
+  drones. It takes the input names from the wrapper, gives KL for the joint
+  action and for each drone's marginal, and reports the largest |x| per
+  input. It also had a bug for normalized runs: the observation with the
+  other request was built raw and compared with the scaled one the policy
+  sees. It is now scaled as well. Every result logged above used raw-
+  observation runs, so none is affected; on one of them (`runs/one-drone-
+  reinforce-demo-k3-1m-B-seed42`) the new version gives the same numbers as
+  before. States compared along trajectories are now those where the request
+  is box 1 or 2 and no drone carries box 1 or 2 (before: the drone carries
+  nothing; the same on the 3×3 map).
+- Normalization with two drones is correct. Each drone's request features
+  (dx, dy, carrying a requested box) are in the observation and scaled by
+  1, as for one drone. Every input stays within |x| ≤ 1 over the visited
+  states. Mean |x| of drone 1's request features is 0.12-0.42, of drone 2's
+  0.12-0.43, and of the other inputs 0.07-0.83 (constants aside). Changing
+  the request (box 1 → 2, same seed) changes `shelf1_requested`,
+  `shelf2_requested`, `d1_req_dx` and `d2_req_dx` by 1, as expected (both
+  boxes are in row 0, so dy does not change). Nothing to fix.
+- The trained policy hardly uses the request. Best models, request box 1
+  against 2 on the same state:
+
+| Model | States compared | KL, joint action (mean / max) | KL per drone, mean (drone 1 / drone 2) | Total variation, mean | Most probable action changes |
+|---|---|---|---|---|---|
+| Two drones, `runs/rf-barrier-2drones-k3-seed42` | 3,659 | 0.007 / 0.054 | 0.0024 / 0.0031 | 4.2% | 408 of 3,659 (11%) |
+| One drone, `runs/rf-oskar-barrier-k3-lr-normobs-seed42` | 206 | 4.11 / 10.1 | | 76.7% | 165 of 206 (80%) |
+
+  At the start state: KL 0.014 (two drones; per drone 0.005 / 0.008)
+  against 0.32 (one drone, which in most start states first moves the same
+  way for either request). The first-layer weight norms of the request
+  inputs are 0.61-0.95 for two drones, about the same as for the other
+  inputs (0.50-0.90) and near the level at initialization. For one drone
+  they are 0.96-3.11 (`d1_req_carrying` 3.11, the largest). So the inputs
+  arrive at the right scale, but 1,000,000 steps with two drones were not
+  enough for the policy to learn to use them.
 
 ## Template for the next run
 
