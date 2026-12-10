@@ -1578,17 +1578,28 @@ than a limit of REINFORCE. Steps of the check:
   exclusion is applied on the `--request-pool` path too, but with pool
   {1, 2}, queue size 1 and two drones it is empty after every delivery where
   both pool boxes are held: the delivered box is still held by its drone, the
-  other by the other drone. The fallback then requests a held box. The
-  fallback is used whenever the number of requestable boxes is at most the
-  queue size plus the number of held boxes outside the queue.
+  other by the other drone. The fallback then requests a held box.
+- Exact condition. At the draw, let R be the requestable boxes, Q the queue
+  (q boxes, all in R, and still containing the box just delivered) and H the
+  boxes held at that moment. The fallback runs if and only if every box in
+  R \ Q is held: |R| - q ≤ |H \ Q|. The delivering drone holds a box of Q,
+  so with n drones |H \ Q| ≤ n - 1, and the fallback needs
+  |R| ≤ q + n - 1 (necessary, not sufficient: the other drones must also hold
+  all the remaining requestable boxes).
+  - One drone: |R| ≤ q. `Warehouse.__init__` rejects a pool with no more
+    boxes than the queue (line 376), and without a pool R is every shelf, so
+    the fallback cannot run with one drone.
+  - Two drones, pool {1, 2}, q = 1: 2 ≤ 1 + 1. It runs whenever the other
+    drone holds the other pool box.
+  - Two drones, default draw on the barrier map: 5 ≤ 1 + 1 is false.
 - Default request draw (no `--request-pool`) on the barrier map: 5
   requestable boxes, queue size 1, at most 2 held, so at least 2 candidates
   are always left and the fallback cannot run. A held box can then only be
   requested if it was put down and picked up again, which is a real pickup.
 - Rollouts, greedy for the models (boxes 1 and 2, 20 episodes each, seed
   100000), masked random 1,000 per box; same config apart from the pool
-  (`redeliver_pool.py` in the scratchpad). "Re-delivery": a box delivered
-  again without being put down since its last delivery.
+  (`checks/request_redelivery_check.py`; commands below). "Re-delivery": a
+  box delivered again without being put down since its last delivery.
 
   | Policy | Request draw | K = 3 success | Deliveries | Fallback used | New request already held | Re-deliveries |
   |---|---|---|---|---|---|---|
@@ -1610,6 +1621,38 @@ than a limit of REINFORCE. Steps of the check:
   {1, 2} it is marked `xfail(strict=True)` and fails at that assertion
   (seeds 0-4). Once the environment is fixed it XPASSes, which strict mode
   reports as a failure, so the marker must be removed then.
+- One-drone barrier results (pool {1, 2}, K = 3) are not affected: the
+  fallback is never used and no box is delivered twice without being put
+  down. Best models greedy, boxes 1 and 2, 20 episodes each, seed 100000;
+  random 1,000 per box.
+
+  | Run | K = 3 success | Deliveries | Fallback used | New request already held | Re-deliveries |
+  |---|---|---|---|---|---|
+  | REINFORCE seed 42 best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | REINFORCE seed 43 best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | REINFORCE seed 44 best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | DQN seed 42 best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | DQN seed 43 best | 39 / 40 | 119 | 0 | 0 | 0 |
+  | DQN seed 44 best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | DQN seed 42 + `--normalize-obs` best | 40 / 40 | 120 | 0 | 0 | 0 |
+  | Random, no mask | 0 / 2,000 | 328 | 0 | 0 | 0 |
+  | Random, masked | 1 / 2,000 | 481 | 0 | 0 | 0 |
+
+  Runs: `runs/rf-oskar-barrier-k3-lr-normobs-seed4{2,3,4}`,
+  `runs/dqn-repro-barrier-rear-k3-long-seed4{2,3,4}`,
+  `runs/dqn-barrier-rear-k3-long-normobs-seed42`; the random rows use the
+  REINFORCE seed 42 config.
+- Commands for both tables (the script reproduces the two-drone numbers
+  above exactly):
+
+  ```
+  python checks/request_redelivery_check.py runs/rf-oskar-barrier-k3-lr-normobs-seed4{2,3,4} \
+      runs/dqn-repro-barrier-rear-k3-long-seed4{2,3,4} runs/dqn-barrier-rear-k3-long-normobs-seed42
+  python checks/request_redelivery_check.py runs/rf-oskar-barrier-k3-lr-normobs-seed42 --policy random --episodes 1000
+  python checks/request_redelivery_check.py runs/rf-oskar-barrier-k3-lr-normobs-seed42 --policy random-mask --episodes 1000
+  python checks/request_redelivery_check.py runs/rf-barrier-2drones-k3-3m-seed42 --policy best|final --pool keep|none
+  python checks/request_redelivery_check.py runs/rf-barrier-2drones-k3-3m-seed42 --policy random-mask --pool keep|none --episodes 1000
+  ```
 
 ## Template for the next run
 
