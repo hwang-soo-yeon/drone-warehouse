@@ -1455,8 +1455,8 @@ than a limit of REINFORCE. Steps of the check:
   column 2 next to or above each other near the goal row.
 - **Request ignored (sampled).** Only 117-160 of about 685 pickups (17-23%)
   are the requested box; the first box picked up is mostly a middle-row box
-  (3, 4, 5) or the other rear box (best: 37 of 40 first pickups are not the
-  requested box). The masked random policy with one drone picks the
+  (3, 4, 5) or the other rear box (the first pickup is the requested box in
+  5 of 40 episodes for the best model, 8 of 40 for the final model). The masked random policy with one drone picks the
   requested box first in 43% of episodes. The deliveries that happen come
   from moving many boxes around, hence 240-315 steps per success against
   29.6 for the two-drone rule policy.
