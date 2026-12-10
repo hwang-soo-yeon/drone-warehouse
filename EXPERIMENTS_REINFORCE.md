@@ -1513,6 +1513,53 @@ than a limit of REINFORCE. Steps of the check:
   arrive at the right scale, but 1,000,000 steps with two drones were not
   enough for the policy to learn to use them.
 
+### Two drones, 3,000,000 steps, seed 42
+
+- Same command with `--total-timesteps 3000000`
+  (`runs/rf-barrier-2drones-k3-3m-seed42`). The first 1,000,000 steps are
+  the same run as above (2,112 episodes).
+- Greedy, boxes 1 and 2, 20 episodes each (`--seed 100000`): **best 40 / 40,
+  19.9 steps** (checkpoint at 2,295,000 steps); **final 20 / 0** (box 1:
+  20 / 20, 19.2 steps; box 2: 0 / 20). Greedy checkpoints at 100%: 302 of
+  600, the first with any success at 1,295,000 steps.
+- Training per 300,000 steps: K = 3 success 5, 6, 15, 69, 98, then 99.9-100%;
+  entropy 3.06 → 0.80 (at 1.2-1.5 M) → 0.003; length of all episodes
+  492 → 21; drone-blocked moves per episode 19 → 0.1-0.7.
+- **The 19.9 steps use an environment fallback, not three real deliveries.**
+  Trace of a greedy success near the mean (box 1, seed 100005, 20 steps;
+  `trace-best-greedy-mean.csv` in the run folder). In steps 1-9 drone 2
+  picks up box 1 and drone 1 picks up box 2. Both carry their box to the
+  goal row (drone 2 flying over box 3, drone 1 over box 5). At step 16
+  drone 2 enters the goal (1, 4) with box 1: delivery 1, and the new request
+  is box 2, which drone 1 holds. At step 17 drone 2 steps off and drone 1
+  steps on with box 2: delivery 2. Both requestable boxes are now carried, so
+  `warehouse.py` falls back to "any shelf not in the queue" and requests box
+  1 again, still held by drone 2. Drone 2 steps back onto the goal at
+  step 20: delivery 3. In all 40 greedy successes the third delivery is such
+  a re-delivery of a box that was never put down after its first delivery,
+  and every new request is a box a drone already holds. The one-drone policy
+  never does this (0 of 120 deliveries): one drone cannot hold both rear
+  boxes. The two-drone rule policy does not either, since it puts delivered
+  boxes away.
+- The policy ignores the request completely. Request input check on the
+  3,000,000-step best model: KL 0 at the start state and at most 0.0002
+  along trajectories, no most-probable action changes. It fetches both
+  rear boxes whatever is requested, which is optimal under this rule. The
+  first-layer weights of the request inputs did grow (`d1_req_carrying`
+  3.3, `d2_req_carrying` 3.6, `d1_req_dy` 2.2), so they are used, but not
+  to tell box 1 from box 2.
+- Final model, box 2 requested: after two deliveries the drones stay at
+  the goal row with boxes 2 and 1 and loop (drone 1 ASCEND/DESCEND, drone 2
+  EAST into the occupied goal or NOOP; 121 drone-blocked moves per episode)
+  instead of stepping back onto the goal.
+- So with two drones and `--request-pool 1 2`, K = 3 can be met by holding
+  both pool boxes and stepping on and off the goal. Results with this
+  setting are not comparable to one drone or to the rule policy.
+  Changing it (a larger pool, putting delivered boxes away before they can
+  be requested again, or counting only distinct deliveries) changes the
+  environment or the setting, which is left for the alignment with OSKAR.
+  Seeds 43 and 44 were not run for that reason.
+
 ## Template for the next run
 
 ```text
