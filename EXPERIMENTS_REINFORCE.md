@@ -1365,6 +1365,55 @@ than a limit of REINFORCE. Steps of the check:
   probable action does, while DQN's ε-greedy training and greedy checkpoints
   improve together.
 
+## Two drones on OSKAR's barrier layout: does it run, and references
+
+- Setting: OSKAR's barrier setting (`--layout barrier --request-pool 1 2`,
+  K = 3, N = 500, compass, uniform costs, random starts, request features)
+  with `--drones 2`, existing options only, no change under `rware/`.
+- It runs: `random_policy.py`, `rule_policy.py`, `train_reinforce.py train`
+  and `evaluate --request-boxes 1 2` all accept it (env `rware-tiny-2ag-v2`,
+  64 joint actions, joint mask = product of the two drones' masks).
+- Limits that come with the existing options:
+  - One active request at a time: `environment_config` sets
+    `request_queue_size` to 1 for every named layout, and there is no option
+    to change it. So the second drone can only help by returning a
+    delivered box or by staying out of the way.
+  - The action mask does not cover drone-drone conflicts (they depend on
+    both drones' actions and are resolved in `step`), so even masked
+    policies can make blocked moves.
+- Measurement: `checks/multi_drone_baselines.py`. A blocked move is a
+  compass move, ASCEND or DESCEND after which the drone's (x, y, z) is
+  unchanged. It counts as drone-blocked if the drone's own mask allowed the
+  action, map-blocked otherwise. Deadlock: at least 10 consecutive steps
+  with no drone moving, no delivery and at least one drone-blocked move per
+  step. Random: 2,000 episodes, seed 42. Rule: greedy rule policy, request
+  boxes 1 and 2, 20 episodes each, `--seed 100000`. Results in
+  `runs/multi-drone/barrier-2drones-k3-*.json`.
+
+| Policy | Success | Mean deliveries | Length of successes | Blocked moves per episode | of which drone-blocked | Episodes with a deadlock |
+|---|---|---|---|---|---|---|
+| Random, no mask | 37 / 2,000 (1.8%) | 0.38 | 330.9 | 315.6 | 13.2 | 0 |
+| Random, masked | 80 / 2,000 (4.0%) | 0.62 | 327.7 | 19.6 | 19.6 | 0 |
+| Rule-based | 19 / 40 (box 1: 8 / 20, box 2: 11 / 20) | 1.43 | 29.6 | 260.3 | 260.3 | 21 of 40 |
+| One drone, random masked (reference) | 0 / 2,000 | | | 0 | | |
+| One drone, rule-based (reference) | 40 / 40 | 3.0 | 47.1 | 0 | | 0 |
+
+- Random: two drones make K = 3 possible by chance (one drone: 0 of
+  2,000); every episode has some drone-blocked moves, but never 10 frozen
+  steps in a row.
+- Rule policy: when it succeeds it is faster than one drone (29.6 against
+  47.1 steps: one drone fetches the next request while the other puts the
+  delivered box away), and it has no blocked move at all. Every one of the
+  21 failures is a deadlock that lasts until step 500, and these are the only
+  blocked moves. In all of them the idle drone (no free request to fetch,
+  so it waits with NOOP) stands on the working drone's shortest path, and
+  the working drone keeps trying the same move: e.g. drone 1 at (0, 3)
+  moving NORTH into drone 2 at (0, 2), or drone 1 carrying box 1 at
+  (0, 1) moving EAST into drone 2 at (1, 1), or drone 1 at flight level over
+  the goal trying to DESCEND onto drone 2. The rule policy gives the
+  lower-numbered drone priority but never moves a waiting drone out of the
+  way, so this is a limit of the rule policy, not of the environment.
+
 ## Template for the next run
 
 ```text
