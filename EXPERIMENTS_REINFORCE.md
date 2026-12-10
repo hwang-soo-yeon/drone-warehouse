@@ -1560,6 +1560,57 @@ than a limit of REINFORCE. Steps of the check:
   environment or the setting, which is left for the alignment with OSKAR.
   Seeds 43 and 44 were not run for that reason.
 
+### Where the re-delivery comes from, and the default request draw (no training)
+
+- Code: `rware/warehouse.py`, `Warehouse.step`, the delivery loop over
+  `self.goals` (lines 1182-1206). A box on a goal counts as a delivery when it
+  is in `request_queue` (line 1190); being carried does not matter. The new
+  request is drawn at lines 1199-1205:
+  - lines 1199-1201: candidates are `self._requestable_shelves` minus the
+    queue minus every box a drone carries. This is the exclusion added in the
+    early review (test `test_carried_container_is_never_drawn_as_new_request`
+    in `tests/test_review.py`).
+  - lines 1202-1204: if that leaves nothing, the fallback ("tiny custom
+    layouts") draws from `self._requestable_shelves` minus the queue, which
+    lets carried boxes back in.
+- `self._requestable_shelves` is set in `Warehouse.reset` (lines 1007-1008):
+  all shelves without `request_pool`, only the pool boxes with it. So the
+  exclusion is applied on the `--request-pool` path too, but with pool
+  {1, 2}, queue size 1 and two drones it is empty after every delivery where
+  both pool boxes are held: the delivered box is still held by its drone, the
+  other by the other drone. The fallback then requests a held box. The
+  fallback is used whenever the number of requestable boxes is at most the
+  queue size plus the number of held boxes outside the queue.
+- Default request draw (no `--request-pool`) on the barrier map: 5
+  requestable boxes, queue size 1, at most 2 held, so at least 2 candidates
+  are always left and the fallback cannot run. A held box can then only be
+  requested if it was put down and picked up again, which is a real pickup.
+- Rollouts, greedy for the models (boxes 1 and 2, 20 episodes each, seed
+  100000), masked random 1,000 per box; same config apart from the pool
+  (`redeliver_pool.py` in the scratchpad). "Re-delivery": a box delivered
+  again without being put down since its last delivery.
+
+  | Policy | Request draw | K = 3 success | Deliveries | Fallback used | New request already held | Re-deliveries |
+  |---|---|---|---|---|---|---|
+  | 3M best | pool {1, 2} | 40 / 40 | 120 | 120 | 120 | 40 |
+  | 3M final | pool {1, 2} | 20 / 40 | 80 | 80 | 80 | 20 |
+  | Random, masked | pool {1, 2} | 91 / 2,000 | 1,266 | 335 | 335 | 63 |
+  | 3M best | default | 0 / 40 | 40 | 0 | 0 | 0 |
+  | 3M final | default | 0 / 40 | 40 | 0 | 0 | 0 |
+  | Random, masked | default | 32 / 2,000 | 1,184 | 0 | 0 | 0 |
+
+  The masked random reference with the pool is also inflated: 63 of its
+  episodes contain a re-delivery. The 3M models deliver once with the
+  default draw: after that a box outside {1, 2} is requested, which they
+  never learned.
+- `tests/test_request_redelivery.py` reproduces the case without training:
+  drone A holds box 1 on the goal and drone B holds box 2 next to it; A
+  delivers, B steps on and delivers, A steps back on. The test asserts that
+  box 1 is not delivered again. With the default draw it passes; with pool
+  {1, 2} it is marked `xfail(strict=True)` and fails at that assertion
+  (seeds 0-4). Once the environment is fixed it XPASSes, which strict mode
+  reports as a failure, so the marker must be removed then.
+
 ## Template for the next run
 
 ```text
