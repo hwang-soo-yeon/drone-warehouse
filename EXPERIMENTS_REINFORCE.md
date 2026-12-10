@@ -1414,6 +1414,63 @@ than a limit of REINFORCE. Steps of the check:
   lower-numbered drone priority but never moves a waiting drone out of the
   way, so this is a limit of the rule policy, not of the environment.
 
+## Two drones on OSKAR's barrier layout with REINFORCE: final setting, seed 42
+
+```sh
+.venv/Scripts/python.exe train_reinforce.py train --layout barrier --request-pool 1 2 \
+  --action-mode compass --action-cost-mode uniform --action-mask --request-features \
+  --drones 2 --start-mode random --target-deliveries 3 --max-steps 500 \
+  --normalize-obs --learning-rate 0.001 --total-timesteps 1000000 --seed 42 \
+  --eval-freq 5000 --eval-episodes 5 --output-dir runs/rf-barrier-2drones-k3-seed42
+```
+
+- Greedy, boxes 1 and 2, 20 episodes each (`--seed 100000`): best 0 / 40
+  (checkpoint at 710,000 steps), final 0 / 40. No greedy checkpoint
+  succeeded (0 of 200).
+- Training (2,112 episodes, so 2,112 updates; one drone at 1,000,000 steps:
+  7,461-11,901): K = 3 success per tenth of the episodes 4, 7, 6, 4, 4, 10,
+  10, 14, 20 and 39%; mean deliveries 0.57 → 1.88; entropy 3.06 → 2.57
+  (one drone: 1.2-1.4 → 0.03-0.06). The last successful training episode
+  ends at 999,843 steps: no collapse, the sampled policy was still slowly
+  improving when the run ended.
+- Check as for one drone (best and final models, greedy and sampled, boxes
+  1 and 2, 20 episodes each):
+
+| Model, policy | Success | Deliveries | Length of successes | Drone-blocked moves per episode | Episodes frozen ≥ 10 steps | Distinct states per episode |
+|---|---|---|---|---|---|---|
+| best, greedy | 0 / 40 | 0.15 | | 114.2 | 10 | 14.0 |
+| best, sampled | 9 / 40 | 1.40 | 315.2 | 20.1 | 0 | 366.0 |
+| final, greedy | 0 / 40 | 0.03 | | 351.0 | 21 (median longest freeze 474 steps) | 11.8 |
+| final, sampled | 17 / 40 | 1.98 | 241.2 | 22.9 | 0 | 271.4 |
+
+  Map-blocked moves: 0 everywhere (masking).
+- **Loops (greedy).** The greedy policies visit only 12-14 distinct
+  states (positions, carried boxes, request) per 500-step episode. Best
+  model: drone 2 repeats TOGGLE_LOAD (46% of its actions) and drone 1
+  mostly waits (NOOP 43%) or moves east-west.
+- **Drones blocking each other (greedy).** Final model: in 21 of 40
+  episodes both drones stand still for 10 or more steps while one keeps
+  trying to move into the other (median longest freeze 474 steps, 351
+  drone-blocked moves per episode). Typical end states: both drones in
+  column 2 next to or above each other near the goal row.
+- **Request ignored (sampled).** Only 117-160 of about 685 pickups (17-23%)
+  are the requested box; the first box picked up is mostly a middle-row box
+  (3, 4, 5) or the other rear box (best: 37 of 40 first pickups are not the
+  requested box). The masked random policy with one drone picks the
+  requested box first in 43% of episodes. The deliveries that happen come
+  from moving many boxes around, hence 240-315 steps per success against
+  29.6 for the two-drone rule policy.
+- Reading: with two drones this setting has not learned in 1,000,000
+  steps. It is undertrained rather than collapsed: entropy is still high,
+  and training success was rising (39% in the last tenth). There are three
+  reasons. First, about 2,100 updates instead of 7,000-12,000, because
+  failed episodes run the full 500 steps. Second, 64 joint actions instead
+  of 8. Third, one shared return for both drones, so a drone's action is
+  credited with what the other did. The greedy policy shows the two
+  failure modes seen before, a loop and (new with two drones) a mutual
+  block that the mask cannot prevent. Seeds 43 and 44 were not run, since
+  seed 42 failed.
+
 ## Template for the next run
 
 ```text
