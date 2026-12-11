@@ -1748,6 +1748,62 @@ than a limit of REINFORCE. Steps of the check:
   comparable to OSKAR's DQN (greedy 50 / 50); the two-drone run had
   only started to improve at 3,000,000 steps.
 
+### Longer: one drone 3,000,000 steps, two drones 6,000,000 steps
+
+- Same commands with `--total-timesteps 3000000` (one drone,
+  `runs/rf-barrier-pool5-k3-3m-seed42`) and `6000000` (two drones,
+  `runs/rf-barrier-2drones-pool5-k3-6m-seed42`), run in parallel.
+- Not resumed: `train_reinforce.py` saves only the policy weights (and the
+  config). The Adam state, the moving-average baseline, the random
+  generators, the episode counter and the best evaluation reward are not
+  saved, so a resumed run would differ from an uninterrupted one. Both runs
+  were started again from seed 42. This gives the same result as resuming
+  without interruption: the learning rate is constant (1e-3, no
+  schedule), nothing depends on `--total-timesteps`, and the runs repeat the
+  shorter ones exactly (the first 3,643 episodes of the one-drone run and
+  the first 6,204 of the two-drone run are identical in every logged
+  column). Best selection is over the whole run (greedy, every 5,000 steps,
+  5 episodes, strictly greater mean reward).
+- Evaluation: `checks/greedy_sample_eval.py RUN` (boxes 1-5, 20 episodes
+  each, `--seed 100000`, greedy and sampled; reproduces the 1M numbers
+  above) and `checks/request_redelivery_check.py RUN --policy best|final
+  --request-boxes 1 2 3 4 5`.
+
+| Run | Model | Greedy, boxes 1-5 | Greedy length | Sampled, boxes 1-5 | Sampled length | First pickup = request (greedy / sampled) | Re-deliveries |
+|---|---|---|---|---|---|---|---|
+| One drone, 3M | best (1,450k) | 20 each (100 / 100) | 32.2 | 20 each (100 / 100) | 34.7 | 100 / 98 | 0 |
+| One drone, 3M | final | 20 each (100 / 100) | 32.2 | 20 each (100 / 100) | 32.3 | 100 / 99 | 0 |
+| Two drones, 6M | best (5,990k) | 12, 14, 15, 16, 12 (69 / 100) | 50.1 | 20 each (100 / 100) | 57.6 | 63 / 54 | 0 |
+| Two drones, 6M | final | 13, 11, 20, 18, 17 (79 / 100) | 73.5 | 20 each (100 / 100) | 52.5 | 71 / 66 | 0 |
+
+- References on this setting: rule policy one drone 100 / 100, 32.2 steps;
+  two drones 41 / 100, 24.1 steps. OSKAR's DQN, one drone: 10 / 10 per box.
+- One drone: greedy and sampled both 100 / 100, as fast as the rule
+  policy. Entropy per tenth of the 46,974 episodes 0.92, 0.37, 0.21, 0.13,
+  0.11, 0.09, 0.08, 0.09, 0.06, 0.06; K = 3 success 71, 99, 99, 100, 100,
+  100, 100, 89, 100, 100% (one dip, recovered). First greedy 100% checkpoint
+  at 1,300,000 steps, 194 of 600 at 100%. The greedy loop of the 1M models
+  is gone (30.6 distinct states per episode, 1M best: 10.0).
+- Two drones: the task is learned between 2.4 and 3.6 M steps. Per 600,000
+  steps, training K = 3 success 4, 6, 4, 9, 28, 91, 97, 100, 95, 91%;
+  entropy 2.74, 2.06, 2.98, 2.36, 2.27, 1.36, 0.80, 0.56, 0.49, 0.37;
+  length 496 → 69 (4.2-4.8 M) → 92; blocked moves per episode (with
+  masking all are drone conflicts) 19.6 → 4.5-6.1. First greedy 100%
+  checkpoint at 4,480,000 steps, 33 of 1,200 at 100%.
+- Two drones, sampled: 100 / 100 for both models, but slower than the rule
+  policy's successes (52.5-57.6 against 24.1 steps) and than one drone
+  (32.2). Greedy still fails 21-31 of 100: best's failures end with 2 (13),
+  1 (9) or 0 (9) deliveries, 13 of them frozen at least 10 steps with a
+  drone-blocked move (the drones block each other), the median failure
+  visits 2 distinct states in its last 100 steps. Final's 21 failures end
+  mostly with 2 deliveries (15), none frozen, median 4 distinct states in
+  the last 100 steps: a loop.
+- "First pickup = request" counts the first pickup by either drone. With two
+  drones the other drone may pick up an unrequested box first (to clear a
+  path, or as a guess at the next request), so it is less telling than for
+  one drone, where it is 98-100%. Whether the two-drone policy uses the
+  request was not checked with `checks/request_input_check.py` here.
+
 ## Template for the next run
 
 ```text
