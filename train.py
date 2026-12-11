@@ -30,7 +30,10 @@ DEMO_LAYOUTS = {
     "demo": DEMO_LAYOUT,
     "demo-5x5": ".....\n.X.X.\n.....\n.....\n..g..",
     "barrier": "X.X\n...\nXXX\n...\n.g.",
+    # OSKAR's two-drone map (upstream/dqn-training): two goals, two active requests
+    "barrier-two-goals": "X.X\n...\nXXX\n...\ng.g",
 }
+TWO_REQUEST_LAYOUTS = ("barrier-two-goals",)
 
 
 class EpisodeStatistics(gym.Wrapper):
@@ -320,7 +323,8 @@ def add_environment_arguments(parser):
                         help="number of drones (default: 1)")
     parser.add_argument("--layout", choices=("tiny", *DEMO_LAYOUTS), default="tiny",
                         help="demo (3x3), demo-5x5 and barrier are small maps with one active "
-                             "request")
+                             "request; barrier-two-goals has two goals and two active requests "
+                             "on random starts, as in OSKAR's branch")
     parser.add_argument("--request-pool", type=positive_int, nargs="+",
                         help="limit requests to these box IDs on random starts")
     parser.add_argument("--layout-string", default=None,
@@ -389,7 +393,8 @@ def environment_config(args, action_masking):
         "action_mode": args.action_mode,
         "action_cost_mode": args.action_cost_mode,
         "start_mode": args.start_mode,
-        "request_queue_size": 1 if loaded_start or layout is not None else 2,
+        "request_queue_size": (2 if not loaded_start and (layout is None or args.layout
+                                                           in TWO_REQUEST_LAYOUTS) else 1),
         "request_pool": getattr(args, "request_pool", None),
         "target_deliveries": args.target_deliveries,
         "max_steps": args.max_steps,
