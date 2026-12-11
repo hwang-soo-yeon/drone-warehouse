@@ -1654,6 +1654,52 @@ than a limit of REINFORCE. Steps of the check:
   python checks/request_redelivery_check.py runs/rf-barrier-2drones-k3-3m-seed42 --policy random-mask --pool keep|none --episodes 1000
   ```
 
+## Two drones on the barrier layout with all five boxes requestable: references
+
+- Setting: as above, but `--request-pool 1 2 3 4 5` (as in OSKAR's
+  one-drone run `runs/one-drone-barrier-all-boxes-k3`, merged from
+  `upstream/dqn-training` at 45415ee). K = 3, N = 500, compass, uniform
+  costs, random starts, request features, `--drones 2`. The environment is
+  unchanged: the fallback is still in `rware/warehouse.py`, and
+  `tests/test_request_redelivery.py` still xfails for pool {1, 2}. With five
+  requestable boxes it cannot run: 5 ≤ q + n - 1 = 2 is false.
+- Same measurement as for pool {1, 2} (`checks/multi_drone_baselines.py`):
+  random 2,000 episodes on seeds 42.., the environment draws the request;
+  rule policy greedy, request boxes 1-5, 20 episodes each, `--seed 100000`.
+  Results in `runs/multi-drone/barrier-{2drones,1drone}-pool5-k3-*.json`.
+
+| Policy | K = 3 success | At least one delivery | Mean deliveries | Length of successes | Blocked moves per episode | of which drone-blocked | Episodes with a deadlock |
+|---|---|---|---|---|---|---|---|
+| Random, no mask | 10 / 2,000 (0.5%) | 775 (38.8%) | 0.45 | 394.6 | 316.9 | 13.2 | 0 |
+| Random, masked | 36 / 2,000 (1.8%) | 1,079 (54.0%) | 0.70 | 392.2 | 20.1 | 20.1 | 0 |
+| Rule-based | 41 / 100 | 56 / 100 | 1.43 | 24.1 | 291.7 | 291.6 | 59 of 100 |
+| One drone, random, no mask | 0 / 2,000 | 427 (21.4%) | 0.23 | | 156.1 | | |
+| One drone, random masked | 1 / 2,000 | 568 (28.4%) | 0.31 | 403.0 | 0 | | |
+| One drone, rule-based | 100 / 100 | 100 / 100 | 3.0 | 32.2 | 0 | | 0 |
+
+- Rule policy per first requested box (two drones): 7, 10, 9, 5 and 10
+  of 20 for boxes 1-5 (successes 20.9-27.3 steps); one drone: 20 / 20 each,
+  37.4 and 37.8 steps for the rear boxes 1 and 2, 27.0-29.7 for the
+  barrier-row boxes 3-5. As with pool {1, 2}, every two-drone failure is a
+  deadlock that lasts until step 500 (59 of 59): the idle drone waits on the
+  working drone's path.
+- Masked random success drops from 4.0% (pool {1, 2}) to 1.8%. With pool
+  {1, 2}, 63 of 2,000 masked random episodes contained a re-delivery; with
+  five boxes there is none.
+- `checks/request_redelivery_check.py runs/rf-barrier-2drones-k3-3m-seed42
+  --pool 1,2,3,4,5 --request-boxes 1 2 3 4 5` (same config, pool replaced):
+  the fallback is never used, no new request is a held box, no
+  re-delivery.
+
+  | Policy | Episodes | K = 3 success | Deliveries | Fallback used | New request already held | Re-deliveries |
+  |---|---|---|---|---|---|---|
+  | Rule-based (20 per box) | 100 | 41 | 143 | 0 | 0 | 0 |
+  | Random, no mask (400 per box) | 2,000 | 5 | 935 | 0 | 0 | 0 |
+  | Random, masked (400 per box) | 2,000 | 42 | 1,412 | 0 | 0 | 0 |
+
+  The random counts differ from the table above because this script seeds
+  the episodes as `evaluate` does (first request fixed, seeds 100000..).
+
 ## Template for the next run
 
 ```text
