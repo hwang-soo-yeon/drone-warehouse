@@ -16,7 +16,8 @@ masked random policy draws from a generator seeded with the episode seed).
 usage: python checks/greedy_sample_eval.py RUN [RUN ...] [--request-boxes 1 2 3 4 5]
        [--episodes 20] [--seed 100000]
        python checks/greedy_sample_eval.py RUN [RUN ...] --free-request --episodes 100
-       [--seed 100000] [--references random-mask rule]
+       [--seed 100000] [--references random-mask rule] [--models best final ...]
+       (a RUN folder holding only config.json gives the references alone)
 """
 import argparse
 import csv
@@ -91,7 +92,9 @@ def free_summary(rows):
 
 def free_request(run, env, args):
     seeds = range(args.seed, args.seed + args.episodes)
-    for model in ("best", "final"):
+    for model in args.models:
+        if not (run / f"{model}_model.pt").exists():  # a config-only folder: references only
+            continue
         policy = load_policy(run / f"{model}_model.pt")
         for mode in ("greedy", "sample"):
             agent = PolicyAgent(policy, mode, env.get_wrapper_attr("action_masks"))
@@ -112,6 +115,9 @@ def main():
     parser.add_argument("--request-boxes", type=int, nargs="+", default=[1, 2, 3, 4, 5])
     parser.add_argument("--episodes", type=int, default=20)
     parser.add_argument("--seed", type=int, default=100000)
+    parser.add_argument("--models", nargs="+", default=["best", "final"],
+                        help="with --free-request: model files to evaluate, e.g. best_1000000 "
+                             "final_1000000 for --snapshot-steps snapshots (default: best final)")
     parser.add_argument("--free-request", action="store_true",
                         help="do not fix the first request; episodes on seeds seed..seed+episodes-1")
     parser.add_argument("--references", nargs="*", choices=("random-mask", "rule"), default=[],

@@ -12,6 +12,7 @@ update. Without it (the default) the policy is unmasked, as in earlier runs.
 import argparse
 import csv
 import json
+import shutil
 import platform
 import time
 from datetime import datetime
@@ -29,16 +30,23 @@ from training_wrappers import step_shaping
 
 
 
+def mlp(observation_size, hidden_size, output_size):
+    """ReLU MLP. ``hidden_size``: an int n means two hidden layers of n units (the stored
+    form of the default 64-64), a list gives the size of each hidden layer."""
+    sizes = [hidden_size, hidden_size] if isinstance(hidden_size, int) else list(hidden_size)
+    layers, previous = [], observation_size
+    for size in sizes:
+        layers += [nn.Linear(previous, size), nn.ReLU()]
+        previous = size
+    return nn.Sequential(*layers, nn.Linear(previous, output_size))
+
+
 class PolicyNetwork(nn.Module):
-    """Two hidden layers of 64 ReLU units and a softmax over the joint actions."""
+    """ReLU MLP (default two hidden layers of 64 units) and a softmax over the joint actions."""
 
     def __init__(self, observation_size, action_count, hidden_size=64):
         super().__init__()
-        self.layers = nn.Sequential(
-            nn.Linear(observation_size, hidden_size), nn.ReLU(),
-            nn.Linear(hidden_size, hidden_size), nn.ReLU(),
-            nn.Linear(hidden_size, action_count),
-        )
+        self.layers = mlp(observation_size, hidden_size, action_count)
 
     def forward(self, observation):
         """Return the action logits; the softmax is applied by ``Categorical``."""
@@ -60,15 +68,11 @@ def masked_logits(logits, mask):
 
 
 class ValueNetwork(nn.Module):
-    """State-value baseline b(s): two hidden layers of 64 ReLU units, one output."""
+    """State-value baseline b(s): the policy's hidden layers, one output."""
 
     def __init__(self, observation_size, hidden_size=64):
         super().__init__()
-        self.layers = nn.Sequential(
-            nn.Linear(observation_size, hidden_size), nn.ReLU(),
-            nn.Linear(hidden_size, hidden_size), nn.ReLU(),
-            nn.Linear(hidden_size, 1),
-        )
+        self.layers = mlp(observation_size, hidden_size, 1)
 
     def forward(self, observation):
         return self.layers(observation).squeeze(-1)
@@ -273,6 +277,13 @@ def parse_args():
     train = sub.add_parser("train", help="train a new REINFORCE policy")
     train.add_argument("--total-timesteps", type=positive_int, default=200_000,
                        help="environment steps (default: 200000)")
+    train.add_argument("--hidden", type=positive_int, nargs="+", default=[64, 64],
+                       help="hidden layer sizes of the policy (and value) network "
+                            "(default: 64 64)")
+    train.add_argument("--snapshot-steps", type=positive_int, nargs="+", default=[],
+                       help="also save, at each of these step counts, the policy as "
+                            "final_model_<N>.pt (the final model of an N-step run with "
+                            "--batch-episodes 1) and the best model so far as best_model_<N>.pt")
     train.add_argument("--learning-rate", type=positive_float, default=1e-3,
                        help="Adam learning rate (default: 0.001)")
     train.add_argument("--baseline", choices=("moving-average", "value", "batch-mean"),
@@ -343,6 +354,9 @@ def parse_args():
 
 
 def train(args):
+    hidden_layers = list(args.hidden)
+    # the default 64-64 is stored as 64, as before the option existed
+    hidden_size = 64 if hidden_layers == [64, 64] else hidden_layers
     output_dir = args.output_dir or Path("runs") / datetime.now().strftime("reinforce-%Y%m%d-%H%M%S")
     output_dir.mkdir(parents=True, exist_ok=False)
     config = {
@@ -351,8 +365,10 @@ def train(args):
         "total_timesteps": args.total_timesteps,
         "learning_rate": args.learning_rate,
         "optimizer": "Adam",
-        "hidden_size": 64,
-        "policy_network": "MLP, two hidden layers of 64 ReLU units, softmax over joint actions",
+        "hidden_size": hidden_size,
+        "policy_network": (f"MLP, hidden layers {'-'.join(map(str, hidden_layers))} ReLU, "
+                           "softmax over joint actions" if args.hidden != [64, 64] else
+                           "MLP, two hidden layers of 64 ReLU units, softmax over joint actions"),
         "loss": ("mean over the batch's episodes of -sum_t gamma^t (G_t - b_t) "
                  "log pi(a_t|s_t) - entropy_coef * sum_t H(pi(.|s_t)); one update per "
                  "batch of finished episodes"),
@@ -378,6 +394,7 @@ def train(args):
         "eval_start_modes": eval_start_modes(args.start_mode),
         "eval_policy": args.eval_policy,
         "best_by": args.best_by,
+        "snapshot_steps": args.snapshot_steps,
         "sample_eval_episodes": args.sample_eval_episodes if args.best_by == "sample" else None,
         "action_masking_description": (
             "joint mask from CentralizedWarehouse.action_masks() (product of the per-drone "
@@ -544,6 +561,13 @@ def train(args):
                               round(value_loss, 4), round(entropy, 4),
                               round(time.perf_counter() - start, 1)))
 
+    snapshots, snapshot_due = set(args.snapshot_steps), None
+
+    def save_snapshot(steps):
+        save_policy(policy, output_dir / f"final_model_{steps}.pt", config, value_baseline)
+        shutil.copyfile(output_dir / "best_model.pt", output_dir / f"best_model_{steps}.pt")
+        print(f"Saved snapshot at {steps} steps ({episodes} episodes)", flush=True)
+
     try:
         timesteps = 0
         episodes = 0
@@ -567,6 +591,14 @@ def train(args):
                 timesteps += 1
                 if timesteps % args.eval_freq == 0:
                     evaluate_now(timesteps, episodes)
+                if timesteps in snapshots:
+                    # an N-step run stops here; an episode still running is not learned
+                    # from, so the weights now are its final weights; an episode that
+                    # ends exactly at step N is, so the snapshot waits for its update
+                    snapshot_due = timesteps
+                    if not (terminated or truncated):
+                        save_snapshot(snapshot_due)
+                        snapshot_due = None
                 if terminated or truncated or timesteps >= args.total_timesteps:
                     break
             if terminated or truncated:
@@ -581,6 +613,9 @@ def train(args):
                 for finished, value_loss in zip(batch, value_losses):
                     log_episode(finished, loss, value_loss)
                 batch = []
+            if snapshot_due is not None:
+                save_snapshot(snapshot_due)
+                snapshot_due = None
             if not budget_left:
                 break
             observation, _ = env.reset(options=reset_options)
