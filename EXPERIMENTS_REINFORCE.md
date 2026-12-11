@@ -1835,7 +1835,7 @@ Criteria agreed with OSKAR (summary):
 | Starts, shaping | random, off | same |
 | Masking, request features | on, on | on, on |
 | Observation scaling | REINFORCE on, DQN off (stated on the slide) | same |
-| Network | 256-256 for both (DQN: 256-256 as given by OSKAR; two drones: 71 → 256 → 256 → 64) | same |
+| Network | DQN 256-256 (two drones: 71 → 256 → 256 → 64); REINFORCE 64-64, its final setting (256-256 collapsed, see below; stated on the slide) | same |
 | Seeds, budget | 42, 43, 44; 1M steps (main), REINFORCE also 3M ("longer training") | 42, 43, 44; 1M (main), REINFORCE also 6M |
 | Model selection | best by greedy test every 5,000 steps (5 episodes), final reported too | same |
 | Evaluation | seeds 100000-100099, no forced first box; greedy (REINFORCE sampled as an extra row); success rate, mean deliveries, mean steps of successes, re-delivery check; random (masked) and rule policy on the same seeds | same |
@@ -1933,6 +1933,226 @@ collapses to NOOP.
   64-64 runs (about 970,000 steps, not evaluated).
 - Each model is evaluated with `checks/greedy_sample_eval.py --free-request`
   on seeds 100000-100099 and on the first 20 of them.
+
+### Comparison runs (64-64): results
+
+Greedy rows are the main metric; sampled rows are the extra REINFORCE
+row. 1M rows are the 1M snapshots (seed 42, one drone: the separate 1M
+run); 3M / 6M rows are labelled "longer training". "best" is the best
+greedy test (every 5,000 steps, 5 episodes) up to that budget. References
+are the same seeds, one evaluation each (deterministic for the rule
+policy, seeded per episode for the random policy).
+One drone, `barrier`, queue 1, seeds 100000-100099:
+
+| Budget | Model | Mode | Seed | Success | Mean deliveries | Mean steps of successes | Re-deliveries |
+|---|---|---|---|---|---|---|---|
+| 1M | best | **greedy** | 42 | 0 / 100 | 0.70 | - | 0 |
+| 1M | best | **greedy** | 43 | 26 / 100 | 1.44 | 29.7 | 0 |
+| 1M | best | **greedy** | 44 | 0 / 100 | 0.09 | - | 0 |
+| 1M | best | **greedy** | **mean** | **8.7 / 100** | | | |
+| 1M | best | sampled (extra) | 42 | 100 / 100 | 3.00 | 74.6 | 0 |
+| 1M | best | sampled (extra) | 43 | 100 / 100 | 3.00 | 51.1 | 0 |
+| 1M | best | sampled (extra) | 44 | 37 / 100 | 1.95 | 345.9 | 0 |
+| 1M | best | sampled (extra) | **mean** | **79.0 / 100** | | | |
+| 1M | final | **greedy** | 42 | 0 / 100 | 0.53 | - | 0 |
+| 1M | final | **greedy** | 43 | 42 / 100 | 1.81 | 110.5 | 0 |
+| 1M | final | **greedy** | 44 | 0 / 100 | 0.24 | - | 0 |
+| 1M | final | **greedy** | **mean** | **14.0 / 100** | | | |
+| 1M | final | sampled (extra) | 42 | 94 / 100 | 2.92 | 88.6 | 0 |
+| 1M | final | sampled (extra) | 43 | 100 / 100 | 3.00 | 49.3 | 0 |
+| 1M | final | sampled (extra) | 44 | 88 / 100 | 2.84 | 181.5 | 0 |
+| 1M | final | sampled (extra) | **mean** | **94.0 / 100** | | | |
+| 3M (longer training) | best | **greedy** | 42 | 100 / 100 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | best | **greedy** | 43 | 100 / 100 | 3.00 | 55.6 | 0 |
+| 3M (longer training) | best | **greedy** | 44 | 100 / 100 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | best | **greedy** | **mean** | **100.0 / 100** | | | |
+| 3M (longer training) | best | sampled (extra) | 42 | 99 / 100 | 2.99 | 37.8 | 0 |
+| 3M (longer training) | best | sampled (extra) | 43 | 100 / 100 | 3.00 | 39.6 | 0 |
+| 3M (longer training) | best | sampled (extra) | 44 | 100 / 100 | 3.00 | 36.7 | 0 |
+| 3M (longer training) | best | sampled (extra) | **mean** | **99.7 / 100** | | | |
+| 3M (longer training) | final | **greedy** | 42 | 100 / 100 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | final | **greedy** | 43 | 0 / 100 | 0.00 | - | 0 |
+| 3M (longer training) | final | **greedy** | 44 | 0 / 100 | 0.00 | - | 0 |
+| 3M (longer training) | final | **greedy** | **mean** | **33.3 / 100** | | | |
+| 3M (longer training) | final | sampled (extra) | 42 | 100 / 100 | 3.00 | 35.1 | 0 |
+| 3M (longer training) | final | sampled (extra) | 43 | 0 / 100 | 0.00 | - | 0 |
+| 3M (longer training) | final | sampled (extra) | 44 | 0 / 100 | 0.00 | - | 0 |
+| 3M (longer training) | final | sampled (extra) | **mean** | **33.3 / 100** | | | |
+| - | random, masked | reference | - | 0 / 100 | 0.34 | - | 0 |
+| - | rule-based | reference | - | 100 / 100 | 3.00 | 34.9 | 0 |
+
+One drone, `barrier`, queue 1, seeds 100000-100019 (first 20):
+
+| Budget | Model | Mode | Seed | Success | Mean deliveries | Mean steps of successes | Re-deliveries |
+|---|---|---|---|---|---|---|---|
+| 1M | best | **greedy** | 42 | 0 / 20 | 0.40 | - | 0 |
+| 1M | best | **greedy** | 43 | 3 / 20 | 0.90 | 28.3 | 0 |
+| 1M | best | **greedy** | 44 | 0 / 20 | 0.10 | - | 0 |
+| 1M | best | **greedy** | **mean** | **1.0 / 20** | | | |
+| 1M | best | sampled (extra) | 42 | 20 / 20 | 3.00 | 73.0 | 0 |
+| 1M | best | sampled (extra) | 43 | 20 / 20 | 3.00 | 52.5 | 0 |
+| 1M | best | sampled (extra) | 44 | 4 / 20 | 1.75 | 349.2 | 0 |
+| 1M | best | sampled (extra) | **mean** | **14.7 / 20** | | | |
+| 1M | final | **greedy** | 42 | 0 / 20 | 0.75 | - | 0 |
+| 1M | final | **greedy** | 43 | 10 / 20 | 1.85 | 175.0 | 0 |
+| 1M | final | **greedy** | 44 | 0 / 20 | 0.10 | - | 0 |
+| 1M | final | **greedy** | **mean** | **3.3 / 20** | | | |
+| 1M | final | sampled (extra) | 42 | 19 / 20 | 2.95 | 78.4 | 0 |
+| 1M | final | sampled (extra) | 43 | 20 / 20 | 3.00 | 51.4 | 0 |
+| 1M | final | sampled (extra) | 44 | 16 / 20 | 2.70 | 189.4 | 0 |
+| 1M | final | sampled (extra) | **mean** | **18.3 / 20** | | | |
+| 3M (longer training) | best | **greedy** | 42 | 20 / 20 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | best | **greedy** | 43 | 20 / 20 | 3.00 | 80.4 | 0 |
+| 3M (longer training) | best | **greedy** | 44 | 20 / 20 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | best | **greedy** | **mean** | **20.0 / 20** | | | |
+| 3M (longer training) | best | sampled (extra) | 42 | 20 / 20 | 3.00 | 38.4 | 0 |
+| 3M (longer training) | best | sampled (extra) | 43 | 20 / 20 | 3.00 | 39.7 | 0 |
+| 3M (longer training) | best | sampled (extra) | 44 | 20 / 20 | 3.00 | 37.3 | 0 |
+| 3M (longer training) | best | sampled (extra) | **mean** | **20.0 / 20** | | | |
+| 3M (longer training) | final | **greedy** | 42 | 20 / 20 | 3.00 | 34.9 | 0 |
+| 3M (longer training) | final | **greedy** | 43 | 0 / 20 | 0.00 | - | 0 |
+| 3M (longer training) | final | **greedy** | 44 | 0 / 20 | 0.00 | - | 0 |
+| 3M (longer training) | final | **greedy** | **mean** | **6.7 / 20** | | | |
+| 3M (longer training) | final | sampled (extra) | 42 | 20 / 20 | 3.00 | 35.0 | 0 |
+| 3M (longer training) | final | sampled (extra) | 43 | 0 / 20 | 0.00 | - | 0 |
+| 3M (longer training) | final | sampled (extra) | 44 | 0 / 20 | 0.00 | - | 0 |
+| 3M (longer training) | final | sampled (extra) | **mean** | **6.7 / 20** | | | |
+| - | random, masked | reference | - | 0 / 20 | 0.10 | - | 0 |
+| - | rule-based | reference | - | 20 / 20 | 3.00 | 34.9 | 0 |
+
+Two drones, `barrier-two-goals`, queue 2, seeds 100000-100099:
+
+| Budget | Model | Mode | Seed | Success | Mean deliveries | Mean steps of successes | Re-deliveries |
+|---|---|---|---|---|---|---|---|
+| 1M | best | **greedy** | 42 | 0 / 100 | 0.25 | - | 0 |
+| 1M | best | **greedy** | 43 | 2 / 100 | 0.66 | 51.5 | 0 |
+| 1M | best | **greedy** | 44 | 0 / 100 | 0.05 | - | 0 |
+| 1M | best | **greedy** | **mean** | **0.7 / 100** | | | |
+| 1M | best | sampled (extra) | 42 | 28 / 100 | 1.72 | 353.4 | 0 |
+| 1M | best | sampled (extra) | 43 | 77 / 100 | 2.67 | 230.2 | 0 |
+| 1M | best | sampled (extra) | 44 | 27 / 100 | 1.71 | 362.4 | 0 |
+| 1M | best | sampled (extra) | **mean** | **44.0 / 100** | | | |
+| 1M | final | **greedy** | 42 | 0 / 100 | 0.25 | - | 0 |
+| 1M | final | **greedy** | 43 | 1 / 100 | 0.64 | 55.0 | 0 |
+| 1M | final | **greedy** | 44 | 0 / 100 | 0.02 | - | 0 |
+| 1M | final | **greedy** | **mean** | **0.3 / 100** | | | |
+| 1M | final | sampled (extra) | 42 | 56 / 100 | 2.31 | 287.9 | 0 |
+| 1M | final | sampled (extra) | 43 | 85 / 100 | 2.80 | 256.6 | 0 |
+| 1M | final | sampled (extra) | 44 | 40 / 100 | 1.99 | 312.1 | 0 |
+| 1M | final | sampled (extra) | **mean** | **60.3 / 100** | | | |
+| 6M (longer training) | best | **greedy** | 42 | 94 / 100 | 2.83 | 38.1 | 0 |
+| 6M (longer training) | best | **greedy** | 43 | 95 / 100 | 2.88 | 28.8 | 0 |
+| 6M (longer training) | best | **greedy** | 44 | 73 / 100 | 2.46 | 37.7 | 0 |
+| 6M (longer training) | best | **greedy** | **mean** | **87.3 / 100** | | | |
+| 6M (longer training) | best | sampled (extra) | 42 | 100 / 100 | 3.00 | 33.6 | 0 |
+| 6M (longer training) | best | sampled (extra) | 43 | 100 / 100 | 3.00 | 28.5 | 0 |
+| 6M (longer training) | best | sampled (extra) | 44 | 100 / 100 | 3.00 | 37.0 | 0 |
+| 6M (longer training) | best | sampled (extra) | **mean** | **100.0 / 100** | | | |
+| 6M (longer training) | final | **greedy** | 42 | 5 / 100 | 0.96 | 55.0 | 0 |
+| 6M (longer training) | final | **greedy** | 43 | 91 / 100 | 2.89 | 40.4 | 0 |
+| 6M (longer training) | final | **greedy** | 44 | 73 / 100 | 2.51 | 40.8 | 0 |
+| 6M (longer training) | final | **greedy** | **mean** | **56.3 / 100** | | | |
+| 6M (longer training) | final | sampled (extra) | 42 | 21 / 100 | 1.77 | 221.3 | 0 |
+| 6M (longer training) | final | sampled (extra) | 43 | 100 / 100 | 3.00 | 32.3 | 0 |
+| 6M (longer training) | final | sampled (extra) | 44 | 100 / 100 | 3.00 | 38.4 | 0 |
+| 6M (longer training) | final | sampled (extra) | **mean** | **73.7 / 100** | | | |
+| - | random, masked | reference | - | 14 / 100 | 1.49 | 393.1 | 0 |
+| - | rule-based | reference | - | 66 / 100 | 2.40 | 16.2 | 0 |
+
+Two drones, `barrier-two-goals`, queue 2, seeds 100000-100019 (first 20):
+
+| Budget | Model | Mode | Seed | Success | Mean deliveries | Mean steps of successes | Re-deliveries |
+|---|---|---|---|---|---|---|---|
+| 1M | best | **greedy** | 42 | 0 / 20 | 0.35 | - | 0 |
+| 1M | best | **greedy** | 43 | 0 / 20 | 0.40 | - | 0 |
+| 1M | best | **greedy** | 44 | 0 / 20 | 0.05 | - | 0 |
+| 1M | best | **greedy** | **mean** | **0.0 / 20** | | | |
+| 1M | best | sampled (extra) | 42 | 9 / 20 | 2.05 | 379.2 | 0 |
+| 1M | best | sampled (extra) | 43 | 17 / 20 | 2.75 | 230.9 | 0 |
+| 1M | best | sampled (extra) | 44 | 8 / 20 | 2.15 | 371.1 | 0 |
+| 1M | best | sampled (extra) | **mean** | **11.3 / 20** | | | |
+| 1M | final | **greedy** | 42 | 0 / 20 | 0.25 | - | 0 |
+| 1M | final | **greedy** | 43 | 0 / 20 | 0.40 | - | 0 |
+| 1M | final | **greedy** | 44 | 0 / 20 | 0.00 | - | 0 |
+| 1M | final | **greedy** | **mean** | **0.0 / 20** | | | |
+| 1M | final | sampled (extra) | 42 | 11 / 20 | 2.30 | 269.9 | 0 |
+| 1M | final | sampled (extra) | 43 | 17 / 20 | 2.85 | 274.8 | 0 |
+| 1M | final | sampled (extra) | 44 | 8 / 20 | 1.95 | 282.4 | 0 |
+| 1M | final | sampled (extra) | **mean** | **12.0 / 20** | | | |
+| 6M (longer training) | best | **greedy** | 42 | 20 / 20 | 3.00 | 45.0 | 0 |
+| 6M (longer training) | best | **greedy** | 43 | 19 / 20 | 2.90 | 41.6 | 0 |
+| 6M (longer training) | best | **greedy** | 44 | 14 / 20 | 2.30 | 49.4 | 0 |
+| 6M (longer training) | best | **greedy** | **mean** | **17.7 / 20** | | | |
+| 6M (longer training) | best | sampled (extra) | 42 | 20 / 20 | 3.00 | 31.0 | 0 |
+| 6M (longer training) | best | sampled (extra) | 43 | 20 / 20 | 3.00 | 31.2 | 0 |
+| 6M (longer training) | best | sampled (extra) | 44 | 20 / 20 | 3.00 | 38.3 | 0 |
+| 6M (longer training) | best | sampled (extra) | **mean** | **20.0 / 20** | | | |
+| 6M (longer training) | final | **greedy** | 42 | 0 / 20 | 0.75 | - | 0 |
+| 6M (longer training) | final | **greedy** | 43 | 17 / 20 | 2.80 | 29.5 | 0 |
+| 6M (longer training) | final | **greedy** | 44 | 12 / 20 | 2.30 | 44.8 | 0 |
+| 6M (longer training) | final | **greedy** | **mean** | **9.7 / 20** | | | |
+| 6M (longer training) | final | sampled (extra) | 42 | 6 / 20 | 1.85 | 237.0 | 0 |
+| 6M (longer training) | final | sampled (extra) | 43 | 20 / 20 | 3.00 | 39.4 | 0 |
+| 6M (longer training) | final | sampled (extra) | 44 | 20 / 20 | 3.00 | 46.2 | 0 |
+| 6M (longer training) | final | sampled (extra) | **mean** | **15.3 / 20** | | | |
+| - | random, masked | reference | - | 3 / 20 | 1.60 | 414.3 | 0 |
+| - | rule-based | reference | - | 16 / 20 | 2.70 | 16.4 | 0 |
+
+Training (per interval: K = 3 success rate of the training episodes,
+sampled actions):
+
+| Run | 0-1M | 1-2M | 2-3M | 3-4M | 4-5M | 5-6M |
+|---|---|---|---|---|---|---|
+| One drone, seed 42 | 0.00 → 0.98 | 0.99 → 1.00 | 0.99, 0.32 (2.25-2.5M), 1.00 | | | |
+| One drone, seed 43 | 0.01 → 0.99 | 1.00 | 1.00 → 0.60 (2.75-3M) | | | |
+| One drone, seed 44 | 0.00 → 0.58 | 0.95 → 1.00 | 1.00 → 0.94 → 0.00 (2.75-3M) | | | |
+| Two drones, seed 42 | 0.23 → 0.41 | 0.82 → 0.98 | 1.00 | 0.99 → 0.98 | 0.01 → 0.00 | 0.02 → 0.17 |
+| Two drones, seed 43 | 0.27 → 0.58 | 0.96 → 1.00 | 0.99 → 1.00 | 1.00 | 1.00 | 1.00 |
+| Two drones, seed 44 | 0.26 → 0.37 | 0.73 → 0.98 | 0.99 | 1.00 | 1.00 | 1.00 |
+
+(One-drone intervals are 250,000 steps, two-drone 500,000 steps, shown as
+first → last of the intervals in that million.)
+
+- At the 1M main budget REINFORCE is not yet greedy-usable: one drone
+  8.7 / 100 (best) and 14.0 / 100 (final) mean greedy success, two drones
+  0.7 / 100 and 0.3 / 100. The sampled policy already delivers: one drone
+  79.0 / 100 (best) and 94.0 / 100 (final), two drones 44.0 / 100 and
+  60.3 / 100, with long episodes (50-360 steps per success). The
+  greedy-sampled gap is the same as in the earlier runs: before the
+  entropy is low, the argmax action is often a blocked or idle move.
+- Longer training: the best model reaches greedy 100 / 100 for all three
+  one-drone seeds (34.9, 55.6, 34.9 steps; the rule policy needs 34.9),
+  and 94, 95 and 73 / 100 for two drones (38.1, 28.8, 37.7 steps). The
+  rule policy reaches 66 / 100 with two drones (its failures are
+  deadlocks), so the two-drone best models beat it on success and are
+  slower per success (16.2 steps for the rule policy's successes).
+- Late collapse: the final 3M model of one-drone seeds 43 and 44 delivers
+  nothing, greedy or sampled. Training success was 100% from about 1.75M
+  steps with entropy falling to 0.04-0.08; seed 44 dropped to 0% in the
+  last 250,000 steps, seed 43 to 60% (its final policy: 0 deliveries).
+  Seed 42 had the same dip at 2.25-2.5M (32%) and recovered. Two drones,
+  seed 42, collapsed at about 4M (training success 0.98 → 0.01) and was
+  recovering slowly at 6M (17%); its final model: greedy 5 / 100. Not
+  tested why; with entropy near 0 and no entropy bonus, one bad update
+  can make a near-deterministic policy loop, and with no deliveries in an
+  episode the moving-average baseline makes every action look bad. The
+  best-by-test model is not affected, which is why the criteria report
+  both.
+- Re-deliveries: 0 in every row, as expected (see above).
+
+### 256-256 policy, learning rate 3e-4, one drone, seed 42 (check only, not in the comparison)
+
+- Run `runs/rf256-lr3e-4-barrier-pool5-k3-1m-seed42`: as the collapsed
+  256-256 run above with `--learning-rate 0.0003`, 1,000,000 steps.
+- It learns: 4,668 episodes in 1M steps (64-64 at 1e-3, same seed: 3,643;
+  256-256 at 1e-3: about 1,900, NOOP). Free-request evaluation, seeds
+  100000-100099: best greedy 15 / 100 (1.17 deliveries, 196.0 steps),
+  sampled 100 / 100 (86.5 steps); final greedy 3 / 100, sampled 98 / 100
+  (62.5 steps). The 64-64 1M run of the same seed: best greedy 0 / 100,
+  sampled 100 / 100 (74.6 steps); final greedy 0 / 100, sampled 94 / 100.
+- One seed, 1M only: the 256-256 network trains with the lower learning
+  rate, about as far as 64-64 at 1M. Whether it reaches greedy 100 / 100
+  by 3M is not tested.
 
 ## Template for the next run
 
