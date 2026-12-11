@@ -1886,6 +1886,9 @@ References, two drones, `barrier-two-goals`, queue 2
 
 ### 256-256 policy, one drone, seed 42: collapses (stopped)
 
+Summary: with the network four times wider, the same learning rate
+collapses to NOOP.
+
 - Run `runs/rf256-barrier-pool5-k3-3m-seed42`: one-drone criteria setting,
   final REINFORCE setting (`--normalize-obs --learning-rate 0.001`, entropy
   0, one episode per update) with `--hidden 256 256`, 3,000,000 steps
@@ -1906,6 +1909,30 @@ References, two drones, `barrier-two-goals`, queue 2
   with four times wider hidden layers the same learning rate moves the
   logits further per update, and the policy settles on NOOP (the cheapest action) before deliveries
   become frequent, as the early tiny-map runs did. One seed only.
+- Decision (with OSKAR): REINFORCE comparison runs keep the final
+  setting's 64-64 policy; the network-size difference to OSKAR's DQN
+  (256-256) is stated on the slide. A single 256-256 run with learning
+  rate 3e-4 (one drone, seed 42, 1M) is run after the comparison runs as a
+  check only; it is not in the comparison table.
+
+### Comparison runs (64-64): settings
+
+- Queue `runs/logs/compare_queue.sh`, two runs at a time, each with
+  `--snapshot-steps 1000000` and the criteria setting above:
+  - two drones, `barrier-two-goals`, request queue 2: seeds 42, 43, 44,
+    6,000,000 steps (`runs/rf-2goals-2drones-q2-k3-6m-seed{42,43,44}`);
+  - one drone, `barrier`: seeds 43, 44, 3,000,000 steps
+    (`runs/rf-barrier-pool5-k3-3m-snap-seed{43,44}`).
+- The one-drone 1M results for seeds 43 and 44 are the 1M snapshots of the
+  3M runs (`final_model_1000000`, `best_model_1000000`). With one episode
+  per update a snapshot equals a run stopped at that step (checked at
+  20,000 and 40,000 steps), so no separate 1M runs. Seed 42's 1M run is
+  `runs/rf-barrier-pool5-k3-1m-seed42`, its 3M run
+  `runs/rf-barrier-pool5-k3-3m-seed42`.
+- The earlier `rf-barrier-pool5-k3-3m-seed{43,44}` folders are the stopped
+  64-64 runs (about 970,000 steps, not evaluated).
+- Each model is evaluated with `checks/greedy_sample_eval.py --free-request`
+  on seeds 100000-100099 and on the first 20 of them.
 
 ## Template for the next run
 
