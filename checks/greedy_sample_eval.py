@@ -93,9 +93,10 @@ def free_summary(rows):
 def free_request(run, env, args):
     seeds = range(args.seed, args.seed + args.episodes)
     for model in args.models:
-        if not (run / f"{model}_model.pt").exists():  # a config-only folder: references only
+        path = run / f"{model}.pt" if (run / f"{model}.pt").exists() else run / f"{model}_model.pt"
+        if not path.exists():  # a config-only folder: references only
             continue
-        policy = load_policy(run / f"{model}_model.pt")
+        policy = load_policy(path)
         for mode in ("greedy", "sample"):
             agent = PolicyAgent(policy, mode, env.get_wrapper_attr("action_masks"))
             rows = [episode(agent, env, s, None) for s in seeds]
@@ -116,8 +117,9 @@ def main():
     parser.add_argument("--episodes", type=int, default=20)
     parser.add_argument("--seed", type=int, default=100000)
     parser.add_argument("--models", nargs="+", default=["best", "final"],
-                        help="with --free-request: model files to evaluate, e.g. best_1000000 "
-                             "final_1000000 for --snapshot-steps snapshots (default: best final)")
+                        help="with --free-request: models to evaluate, NAME_model.pt or NAME.pt, e.g. "
+                             "best_model_1000000 final_model_1000000 for --snapshot-steps "
+                             "snapshots (default: best final)")
     parser.add_argument("--free-request", action="store_true",
                         help="do not fix the first request; episodes on seeds seed..seed+episodes-1")
     parser.add_argument("--references", nargs="*", choices=("random-mask", "rule"), default=[],

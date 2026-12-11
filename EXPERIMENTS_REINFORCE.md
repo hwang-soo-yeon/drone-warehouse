@@ -1884,6 +1884,29 @@ References, two drones, `barrier-two-goals`, queue 2
   with masking). This is a limit of the rule policy (it does not check the
   other drone's carried box), not of the map.
 
+### 256-256 policy, one drone, seed 42: collapses (stopped)
+
+- Run `runs/rf256-barrier-pool5-k3-3m-seed42`: one-drone criteria setting,
+  final REINFORCE setting (`--normalize-obs --learning-rate 0.001`, entropy
+  0, one episode per update) with `--hidden 256 256`, 3,000,000 steps
+  planned with `--snapshot-steps 1000000`. Started alone as the check
+  before the other comparison runs; stopped at 1,030,000 steps.
+- Result: no learning. Entropy 1.53 at the start, 1.44 at episode 50, 0.23
+  at episode 100, 0.05 from 200,000 steps on. 39 of 1,937 training
+  episodes had a delivery (17 deliveries in the first 50 episodes), none
+  completed K = 3, no greedy checkpoint delivered. The 1M final model is
+  NOOP in 99% of its sampled actions.
+- Free-request evaluation (seeds 100000-100099), 1M snapshot: best greedy
+  0 / 100 (0 deliveries), sampled 1 / 100 (0.41 deliveries); final greedy
+  and sampled 0 / 100, 0 deliveries.
+- Same seed with 64-64 (`runs/rf-barrier-pool5-k3-1m-seed42`): entropy
+  1.52 → 0.75 over 1,000,000 steps, training K = 3 success 0, 0, 15, 76 and
+  98% per 200,000 steps. The first updates of the 256-256 run have loss
+  magnitudes of 160-320 (sum over 500 steps). Likely cause, not tested:
+  with four times wider hidden layers the same learning rate moves the
+  logits further per update, and the policy settles on NOOP (the cheapest action) before deliveries
+  become frequent, as the early tiny-map runs did. One seed only.
+
 ## Template for the next run
 
 ```text
