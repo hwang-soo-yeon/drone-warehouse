@@ -1804,6 +1804,86 @@ than a limit of REINFORCE. Steps of the check:
   one drone, where it is 98-100%. Whether the two-drone policy uses the
   request was not checked with `checks/request_input_check.py` here.
 
+### Status of the five-box runs above (64-64, earlier results)
+
+- All REINFORCE runs above use the 64-64 policy network: **64-64, earlier
+  results**. They are kept; the comparison with OSKAR's DQN below uses
+  256-256 only.
+- The two-drone runs on `--layout barrier` (one goal, one active request)
+  are **two drones, queue 1, before the comparison criteria**: the criteria
+  use two drones on `barrier-two-goals` with two active requests (next
+  section). Seeds 43 and 44 of the 6,000,000-step two-drone run
+  (`runs/rf-barrier-2drones-pool5-k3-6m-seed{43,44}`) were stopped at about
+  2,300,000 steps for this reason and were not evaluated (best models only,
+  no final model); at that point their greedy checkpoints had reached at
+  most 1.0 mean deliveries and no K = 3 success.
+- The one-drone 3,000,000-step runs with seeds 43 and 44, 64-64
+  (`runs/rf-barrier-pool5-k3-3m-seed{43,44}`), were stopped at about
+  970,000 steps when the network size changed to 256-256, and not
+  evaluated.
+
+## Comparison with OSKAR's DQN: criteria, settings and references
+
+Criteria agreed with OSKAR (summary):
+
+| Item | One drone | Two drones |
+|---|---|---|
+| Layout | `barrier` (`X.X / ... / XXX / ... / .g.`) | `barrier-two-goals` (`... / g.g`), as OSKAR's `runs/two-drone-barrier-k3` |
+| K, N | 3, 500 | 3, 500 |
+| Request queue, pool | 1, boxes 1-5 | 2, boxes 1-5 |
+| Actions, costs | compass, uniform (-0.01 per action), +10 per delivery | same |
+| Starts, shaping | random, off | same |
+| Masking, request features | on, on | on, on |
+| Observation scaling | REINFORCE on, DQN off (stated on the slide) | same |
+| Network | 256-256 for both (DQN: 256-256 as given by OSKAR; two drones: 71 → 256 → 256 → 64) | same |
+| Seeds, budget | 42, 43, 44; 1M steps (main), REINFORCE also 3M ("longer training") | 42, 43, 44; 1M (main), REINFORCE also 6M |
+| Model selection | best by greedy test every 5,000 steps (5 episodes), final reported too | same |
+| Evaluation | seeds 100000-100099, no forced first box; greedy (REINFORCE sampled as an extra row); success rate, mean deliveries, mean steps of successes, re-delivery check; random (masked) and rule policy on the same seeds | same |
+
+- The criteria first named `barrier` for two drones as well; OSKAR's
+  two-drone runs use `barrier-two-goals`, and his `train.py` gives two
+  requests only on that layout, so the two-drone comparison follows his
+  run. All other entries of his `runs/two-drone-barrier-k3/config.json`
+  match the criteria (env `rware-tiny-2ag-v2`, compass, uniform, random
+  starts, queue 2, pool 1-5, K = 3, N = 500, masking, request features on,
+  task-target features off, no invalid-action penalty, eval every 5,000
+  steps on 5 episodes).
+- Code: `train.py` gained the layout `barrier-two-goals` with OSKAR's rule
+  (two active requests on random starts for that layout only; every other
+  layout unchanged). `train_reinforce.py` gained `--hidden` (hidden layer
+  sizes, default 64 64: earlier runs reproduce bit for bit) and
+  `--snapshot-steps N`, which saves the policy at step N as
+  `final_model_N.pt` and the best model so far as `best_model_N.pt`. With
+  one episode per update these are the final and best models of a run
+  stopped at N steps (checked: snapshots at 20,000 and 40,000 steps of a
+  60,000-step run equal separately trained 20,000- and 40,000-step runs,
+  weights identical), so the 1M models come from the longer runs.
+- Evaluation: `checks/greedy_sample_eval.py RUN --free-request --episodes
+  100 [--models ...] [--references random-mask rule]` (environment draws
+  every request; masked random policy seeded with the episode seed).
+- Re-delivery cannot happen in either setting: one drone, |R| = 5 > q = 1;
+  two drones, 5 > q + n - 1 = 3.
+
+References, two drones, `barrier-two-goals`, queue 2
+(`runs/refs-barrier-two-goals-2drones-q2`, config only):
+
+| Policy | Seeds | Success | Mean deliveries | Mean steps of successes | Re-deliveries |
+|---|---|---|---|---|---|
+| Random, masked | 100000-100099 | 14 / 100 | 1.49 | 393.1 | 0 |
+| Rule-based | 100000-100099 | 66 / 100 | 2.40 | 16.2 | 0 |
+| Random, masked | 100000-100019 | 3 / 20 | 1.60 | 414.3 | 0 |
+| Rule-based | 100000-100019 | 16 / 20 | 2.70 | 16.4 | 0 |
+
+- Rule policy on the two-goal map, checked before measuring: every episode
+  has two distinct requests; deliveries happen at both goals (151 at
+  (0, 4), 100 at (2, 4)) and by both drones (148 and 103). The 34 failures
+  are deadlocks (at least 10 frozen steps with a drone-blocked move), as on
+  the one-goal map. In 3 of 100 episodes it chose a masked action once:
+  DESCEND onto a cell where the other drone holds a box at ground level;
+  the environment treats it as a blocked move (no invalid-action penalty
+  with masking). This is a limit of the rule policy (it does not check the
+  other drone's carried box), not of the map.
+
 ## Template for the next run
 
 ```text
