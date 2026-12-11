@@ -1700,6 +1700,54 @@ than a limit of REINFORCE. Steps of the check:
   The random counts differ from the table above because this script seeds
   the episodes as `evaluate` does (first request fixed, seeds 100000..).
 
+## Barrier, all five boxes requestable, REINFORCE final setting: one and two drones, seed 42
+
+```sh
+.venv/Scripts/python.exe train_reinforce.py train --layout barrier --request-pool 1 2 3 4 5 \
+  --action-mode compass --action-cost-mode uniform --action-mask --request-features \
+  --start-mode random --target-deliveries 3 --max-steps 500 \
+  --normalize-obs --learning-rate 0.001 --seed 42 --eval-freq 5000 --eval-episodes 5 \
+  --drones 1 --total-timesteps 1000000 --output-dir runs/rf-barrier-pool5-k3-1m-seed42
+# two drones: --drones 2 --total-timesteps 3000000 --output-dir runs/rf-barrier-2drones-pool5-k3-3m-seed42
+```
+
+- One drone uses the setting of OSKAR's DQN run `one-drone-barrier-all-boxes-k3`
+  (1,000,000 steps, seed 42); only the algorithm differs.
+- Evaluation: requested boxes 1-5, 20 episodes each, `--seed 100000`.
+  Greedy as in all tables; sampled (the training policy, generator reseeded
+  per episode) added because greedy fails here.
+
+| Run | Model | Greedy success, boxes 1-5 | Greedy deliveries | Sampled success, boxes 1-5 | Re-deliveries |
+|---|---|---|---|---|---|
+| One drone, 1M | best (975k) | 0, 0, 0, 0, 1 of 20 (1 / 100, 22 steps) | 0.73 | 20 each (100 / 100) | 0 |
+| One drone, 1M | final | 0 / 100 | 0.45 | 17, 19, 17, 19, 19 (91 / 100) | 0 |
+| Two drones, 3M | best (2,885k) | 0 / 100 | 0.09 | 5, 10, 10, 13, 12 (50 / 100) | 0 |
+| Two drones, 3M | final | 0 / 100 | 0.13 | 3, 6, 13, 10, 7 (39 / 100) | 0 |
+| OSKAR's DQN, one drone (reported) | best (925k) | 10 / 10 each (seeds 100000-100009), 20-54 steps | | | |
+
+- Re-deliveries, fallback use and held new requests are 0 for all four
+  models (`checks/request_redelivery_check.py RUN --policy best|final
+  --request-boxes 1 2 3 4 5`).
+- No greedy checkpoint reached 100% (0 of 200 for one drone, 0 of 600 for
+  two); the highest mean greedy deliveries at a checkpoint is 0.8 in both
+  runs.
+- One drone: training learns the task. Per tenth of the 3,643 episodes,
+  K = 3 success 0, 1, 7, 45, 88, 96, 99, 99, 98 and 99%; length 500 → 81.
+  But entropy is still 0.67 at the end (pool {1, 2}, seed 42: 0.06), and
+  the greedy policy loops: 10.0 distinct (positions, carried box, request)
+  states per episode for best (sampled: 40.5). Same pattern as the greedy
+  lag in the one-drone pool {1, 2} runs, but here no greedy checkpoint
+  catches up within 1,000,000 steps.
+- Two drones: training is slow. K = 3 success per tenth of the 6,204
+  episodes 3, 5, 4, 7, 3, 5, 9, 10, 14 and 46%; length 496 → 419; entropy
+  3.05 → 2.33 (not monotone). The sampled best model succeeds 50 / 100
+  with 319 distinct states per episode; greedy loops in 9.1. Its first
+  pickup is the requested box in 25 of 100 episodes (one drone: 76-83).
+- So with five requestable boxes the hole is gone, and neither run gives a
+  usable greedy policy at this length. The one-drone run is not yet
+  comparable to OSKAR's DQN (greedy 50 / 50); the two-drone run had
+  only started to improve at 3,000,000 steps.
+
 ## Template for the next run
 
 ```text
