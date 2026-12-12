@@ -2154,6 +2154,74 @@ first → last of the intervals in that million.)
   rate, about as far as 64-64 at 1M. Whether it reaches greedy 100 / 100
   by 3M is not tested.
 
+## Additional experiment (not part of the comparison): linear learning-rate decay, two drones, seed 42
+
+Not in the comparison tables above; the criteria setting keeps a fixed
+learning rate.
+
+- Question: does decaying the learning rate remove the collapse of the
+  fixed-rate two-drone run of seed 42 at about 4M steps
+  (`runs/rf-2goals-2drones-q2-k3-6m-seed42`)?
+- Code: `train_reinforce.py --lr-decay linear` sets the policy's learning
+  rate before each update to `learning_rate + (lr_final - learning_rate) *
+  steps / total_timesteps` (`--lr-final`, default 1e-4). The default
+  `--lr-decay none` keeps the fixed rate and adds nothing to the config;
+  checked on a 30,000-step two-drone run against the previous code:
+  config, weights, `episodes.csv` and `evaluations.csv` identical except
+  the wall-clock column. Tests: 393 passed, 5 xfailed.
+- Run `runs/rf-2goals-2drones-q2-k3-6m-lrdecay-seed42`: criteria setting
+  for two drones (`barrier-two-goals`, queue 2, pool 1-5, K = 3, N = 500,
+  compass, uniform costs, masking, request features, random starts,
+  `--normalize-obs`, 64-64, entropy 0, one episode per update, eval every
+  5,000 steps on 5 episodes), seed 42, 6,000,000 steps, learning rate
+  1e-3 → 1e-4 linearly. 131,436 episodes, 5,935 s.
+
+Free-request evaluation, seeds 100000-100099 (re-deliveries 0 in every row):
+
+| Run | Model | Mode | Success | Mean deliveries | Mean steps of successes |
+|---|---|---|---|---|---|
+| Fixed 1e-3 | best (3,265,000) | **greedy** | 94 / 100 | 2.83 | 38.1 |
+| Fixed 1e-3 | final | **greedy** | 5 / 100 | 0.96 | 55.0 |
+| Linear 1e-3 → 1e-4 | best (4,985,000) | **greedy** | 89 / 100 | 2.82 | 37.3 |
+| Linear 1e-3 → 1e-4 | final | **greedy** | 96 / 100 | 2.96 | 31.0 |
+| Fixed 1e-3 | best | sampled | 100 / 100 | 3.00 | 33.6 |
+| Fixed 1e-3 | final | sampled | 21 / 100 | 1.77 | 221.3 |
+| Linear 1e-3 → 1e-4 | best | sampled | 99 / 100 | 2.99 | 31.2 |
+| Linear 1e-3 → 1e-4 | final | sampled | 100 / 100 | 3.00 | 27.3 |
+
+Training, per 500,000 steps (K = 3 success of the training episodes,
+mean entropy):
+
+| Steps | Fixed: success | Fixed: entropy | Linear: success | Linear: entropy |
+|---|---|---|---|---|
+| 0-0.5M | 0.23 | 2.63 | 0.24 | 3.01 |
+| 0.5-1M | 0.41 | 1.80 | 0.45 | 2.22 |
+| 1-1.5M | 0.82 | 1.35 | 0.94 | 1.26 |
+| 1.5-2M | 0.98 | 0.94 | 0.99 | 0.79 |
+| 2-2.5M | 1.00 | 0.46 | 1.00 | 0.54 |
+| 2.5-3M | 1.00 | 0.30 | 1.00 | 0.43 |
+| 3-3.5M | 0.99 | 0.20 | 1.00 | 0.35 |
+| 3.5-4M | 0.98 | 0.19 | 1.00 | 0.34 |
+| 4-4.5M | 0.01 | 0.19 | 1.00 | 0.31 |
+| 4.5-5M | 0.00 | 0.17 | 1.00 | 0.31 |
+| 5-5.5M | 0.02 | 0.28 | 1.00 | 0.29 |
+| 5.5-6M | 0.17 | 0.54 | 1.00 | 0.27 |
+
+- The collapse is gone in this run: from 2M steps on, every 250,000-step
+  window has at least 99.7% training success (fixed rate: down to 0.4%
+  at 4.75-5M). Episodes keep getting shorter (mean length 27 in the last
+  500,000 steps, fixed rate 41-45 before its collapse).
+- The final model is the best of the two runs here (greedy 96 / 100,
+  31.0 steps); the best-by-test model (89 / 100) is chosen on 5 test
+  episodes and is slightly worse than the final one on 100.
+- The two runs differ from the first update on (the rate is below 1e-3
+  from step 1), so they are different trajectories, not the same run
+  with a smaller late step size. Entropy stays higher with the decay
+  (0.34 vs 0.19 at 3.5-4M). One seed only: whether the decay prevents
+  the collapse in general, or this trajectory simply did not meet it, is
+  not tested. The 1M snapshot was saved but not evaluated (its learning
+  rate at 1M is 8.5e-4, so it is not the criteria 1M model).
+
 ## Template for the next run
 
 ```text
