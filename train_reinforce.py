@@ -286,6 +286,13 @@ def parse_args():
                             "--batch-episodes 1) and the best model so far as best_model_<N>.pt")
     train.add_argument("--learning-rate", type=positive_float, default=1e-3,
                        help="Adam learning rate (default: 0.001)")
+    train.add_argument("--lr-decay", choices=("none", "linear"), default="none",
+                       help="none: fixed learning rate (default); linear: the policy's learning "
+                            "rate falls linearly with the steps taken, from --learning-rate "
+                            "at step 0 to --lr-final at --total-timesteps")
+    train.add_argument("--lr-final", type=positive_float, default=1e-4,
+                       help="learning rate at the end of training with --lr-decay linear "
+                            "(default: 0.0001)")
     train.add_argument("--baseline", choices=("moving-average", "value", "batch-mean"),
                        default="moving-average",
                        help="moving-average: per-time-step average of past returns; "
@@ -365,6 +372,10 @@ def train(args):
         "total_timesteps": args.total_timesteps,
         "learning_rate": args.learning_rate,
         "optimizer": "Adam",
+        **({"lr_decay": "linear", "lr_final": args.lr_final,
+            "lr_decay_description": "policy learning rate at each update: learning_rate + "
+                                    "(lr_final - learning_rate) * steps taken / total_timesteps"}
+           if args.lr_decay == "linear" else {}),
         "hidden_size": hidden_size,
         "policy_network": (f"MLP, hidden layers {'-'.join(map(str, hidden_layers))} ReLU, "
                            "softmax over joint actions" if args.hidden != [64, 64] else
@@ -516,6 +527,10 @@ def train(args):
                                        episode["masks"], args.entropy_coef, advantage,
                                        not args.no_discount_weight))
         loss = losses[0] if len(losses) == 1 else torch.stack(losses).mean()
+        if args.lr_decay == "linear":
+            for group in optimizer.param_groups:
+                group["lr"] = args.learning_rate + (args.lr_final - args.learning_rate) * (
+                    min(timesteps, args.total_timesteps) / args.total_timesteps)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
