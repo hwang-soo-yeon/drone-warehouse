@@ -2222,6 +2222,70 @@ mean entropy):
   not tested. The 1M snapshot was saved but not evaluated (its learning
   rate at 1M is 8.5e-4, so it is not the criteria 1M model).
 
+### Additional experiment: linear learning-rate decay, one drone, seeds 43 and 44
+
+Not in the comparison tables; continues the check above on the two
+one-drone runs whose fixed-rate final model collapsed.
+
+- Runs `runs/rf-barrier-pool5-k3-3m-lrdecay-seed{43,44}`: criteria setting
+  for one drone (`barrier`, queue 1, pool 1-5, K = 3, N = 500, compass,
+  uniform costs, masking, request features, random starts,
+  `--normalize-obs`, 64-64, entropy 0, one episode per update, eval every
+  5,000 steps on 5 episodes), 3,000,000 steps, `--lr-decay linear`
+  1e-3 → 1e-4. Run together; 46,017 and 43,056 episodes, 2,557 s and
+  2,606 s. Compared with the fixed-rate runs
+  `runs/rf-barrier-pool5-k3-3m-snap-seed{43,44}`.
+
+Free-request evaluation, seeds 100000-100099 (re-deliveries 0 in every row):
+
+| Seed | Run | Model | Greedy success | Greedy steps of successes | Sampled success | Sampled steps of successes |
+|---|---|---|---|---|---|---|
+| 43 | Fixed 1e-3 | best (1,230,000) | 100 / 100 | 55.6 | 100 / 100 | 39.6 |
+| 43 | Fixed 1e-3 | final | 0 / 100 (0 deliveries) | - | 0 / 100 (0 deliveries) | - |
+| 43 | Linear | best (2,175,000) | 100 / 100 | 34.9 | 100 / 100 | 37.9 |
+| 43 | Linear | final | 100 / 100 | 35.1 | 100 / 100 | 35.9 |
+| 44 | Fixed 1e-3 | best (1,810,000) | 100 / 100 | 34.9 | 100 / 100 | 36.7 |
+| 44 | Fixed 1e-3 | final | 0 / 100 (0 deliveries) | - | 0 / 100 (0 deliveries) | - |
+| 44 | Linear | best (2,085,000) | 100 / 100 | 34.9 | 100 / 100 | 41.5 |
+| 44 | Linear | final | 88 / 100 (2.82 deliveries) | 35.9 | 100 / 100 | 36.7 |
+
+Training, per 250,000 steps: K = 3 success of the training episodes /
+mean entropy:
+
+| Steps | Seed 43 fixed | Seed 43 linear | Seed 44 fixed | Seed 44 linear |
+|---|---|---|---|---|
+| 0-0.25M | 0.01 / 1.40 | 0.01 / 1.36 | 0.00 / 1.40 | 0.00 / 1.52 |
+| 0.25-0.5M | 0.25 / 1.24 | 0.00 / 1.20 | 0.00 / 1.33 | 0.03 / 1.40 |
+| 0.5-0.75M | 0.72 / 0.88 | 0.04 / 0.75 | 0.07 / 1.28 | 0.17 / 1.15 |
+| 0.75-1M | 0.99 / 0.62 | 0.45 / 0.97 | 0.58 / 1.16 | 0.54 / 1.04 |
+| 1-1.25M | 1.00 / 0.30 | 0.97 / 0.85 | 0.95 / 0.69 | 0.86 / 0.92 |
+| 1.25-1.5M | 0.99 / 0.17 | 1.00 / 0.56 | 0.95 / 0.44 | 0.98 / 0.68 |
+| 1.5-1.75M | 1.00 / 0.12 | 1.00 / 0.36 | 0.99 / 0.27 | 1.00 / 0.41 |
+| 1.75-2M | 1.00 / 0.08 | 1.00 / 0.25 | 1.00 / 0.16 | 1.00 / 0.29 |
+| 2-2.25M | 1.00 / 0.06 | 1.00 / 0.19 | 1.00 / 0.10 | 1.00 / 0.21 |
+| 2.25-2.5M | 1.00 / 0.05 | 1.00 / 0.15 | 1.00 / 0.09 | 1.00 / 0.14 |
+| 2.5-2.75M | 1.00 / 0.04 | 1.00 / 0.14 | 0.94 / 0.08 | 1.00 / 0.13 |
+| 2.75-3M | **0.60** / 0.16 | 1.00 / 0.13 | **0.00** / 0.17 | 1.00 / 0.11 |
+
+- The end-of-run collapse is gone in both seeds: from 1.8M steps on,
+  every 50,000-step window of the decay runs has at least 99.4% training
+  success (fixed rate: 0% windows from 2.8M (seed 43) and 2.65M (seed 44)).
+  Their last checkpoint tests are 5 / 5; the fixed-rate runs' are 0 / 5.
+- Entropy falls more slowly with the decay and ends at 0.11-0.13; the
+  fixed-rate runs went down to 0.04-0.08 before collapsing.
+- Final models: seed 43 greedy 100 / 100 (35.1 steps); seed 44 greedy
+  88 / 100 although its training success is 100% (sampled 100 / 100), the
+  same greedy-sampled gap as before. Best models: 100 / 100, 34.9 steps,
+  the rule policy's length, for both seeds.
+- Cost: the decay learns slower early in seed 43 (training success 0.45
+  at 0.75-1M, fixed 0.99); seed 44 is about the same. The decay rate
+  depends on the total budget, so a 3M decay run is not a 1M run at its
+  1M point (rate 7e-4); the 1M snapshots were saved but not evaluated.
+- With the two-drone seed 42 run above, the decay removed the collapse in
+  all three runs where the fixed rate had it. Three runs, and the decay
+  changes the whole trajectory, so what stops the collapse (the smaller
+  late step size or the higher entropy) is not separated.
+
 ## Template for the next run
 
 ```text
